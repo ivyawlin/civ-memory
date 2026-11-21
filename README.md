@@ -24,6 +24,17 @@ The pipeline integrates data from five NYC Open Data sources:
 
 Records are standardized and linked using **BBL (Borough, Block, and Lot)**, a NYC property parcel identifier.
 
+**Data Access**
+
+The raw datasets and processed CSV files are available in our shared Google Drive folder:
+
+[Civ Memory-Data](https://drive.google.com/drive/folders/1PhgscguN5p2VIpll-KNrQ-BydTysfAdI?usp=drive_link)
+
+- `raw_data/` — Original datasets from five NYC Open Data sources.
+- `processed_data/` — Cleaned and integrated CSV files ready for PostgreSQL import.
+
+The data processing code and database setup instructions are available in this repository.
+
 ## 3. Data Processing
 
 The data pipeline uses Python and pandas to:
