@@ -223,3 +223,10 @@ __marimo__/
 .streamlit/secrets.toml
 # Local datasets (shared via Google Drive)
 data/
+# Local-only material (corpus, eval kit, secrets)
+.DS_Store
+*.zip
+civexp/
+Civ Memory – Queens Corpus*/
+.key
+corpus_pdf/
