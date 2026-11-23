@@ -1,0 +1,131 @@
+cubes:
+  - name: heat_complaints
+    sql_table: public.src_311_heat
+    description: >
+      311 service requests with complaint type HEAT/HOT WATER in Queens,
+      created on or after 2023-11-19. Source: NYC Open Data erm2-nwe9.
+      One row per request; several tenants in one building can each file one.
+
+    joins:
+      - name: community_districts
+        relationship: many_to_one
+        sql: "{heat_complaints.community_district} = {community_districts.cd}"
+
+    measures:
+      - name: count
+        type: count
+        description: Number of 311 HEAT/HOT WATER requests.
+      - name: buildings
+        type: count_distinct
+        sql: bbl
+        description: Distinct buildings (BBL) with at least one HEAT/HOT WATER request.
+      - name: no_heat_count
+        type: count
+        filters:
+          - sql: "{CUBE}.descriptor_2 IN ('NO HEAT', 'NO HEAT AND NO HOT WATER')"
+        description: >
+          Requests reporting no heat (descriptor_2 is NO HEAT or NO HEAT AND NO HOT WATER).
+          Excludes hot-water-only requests.
+      - name: entire_building_count
+        type: count
+        filters:
+          - sql: "{CUBE}.descriptor = 'ENTIRE BUILDING'"
+        description: Requests reporting the problem affects the entire building, not one apartment.
+
+      # --- How HPD closed the complaint (see the resolution_outcome dimension) ---
+      - name: inspected_count
+        type: count
+        filters:
+          - sql: "{CUBE.resolution_outcome} = 'inspected'"
+        description: Complaints closed after an HPD inspection (violations issued or not).
+      - name: no_access_count
+        type: count
+        filters:
+          - sql: "{CUBE.resolution_outcome} = 'no_access'"
+        description: Complaints closed because HPD could not gain access to inspect, or started but could not complete the inspection.
+      - name: closed_without_inspection_count
+        type: count
+        filters:
+          - sql: "{CUBE.resolution_outcome} = 'closed_without_inspection'"
+        description: >
+          Complaints closed on a tenant's or occupant's word that heat was restored or the
+          condition corrected (in person or by phone), with no inspection performed.
+      - name: decided_count
+        type: count
+        filters:
+          - sql: "{CUBE.resolution_outcome} IN ('inspected', 'no_access', 'closed_without_inspection')"
+        description: >
+          Complaints with a clear closing outcome. Excludes duplicates of an already-open
+          building-wide complaint, complaints still open, and ambiguous or unrecognized messages.
+      - name: unclear_count
+        type: count
+        filters:
+          - sql: "{CUBE.resolution_outcome} = 'unclear'"
+        description: >
+          Complaints closed with HPD's generic message "conducted or attempted to conduct an
+          inspection", which does not say whether an inspection happened (~10% of complaints).
+      - name: not_inspected_pct
+        type: number
+        sql: "100.0 * ({no_access_count} + {closed_without_inspection_count}) / NULLIF({decided_count}, 0)"
+        description: >
+          Percent of decided complaints closed without an inspection: no access plus
+          closed on a tenant's word, divided by decided_count. Duplicates, open and
+          ambiguous complaints are excluded from both numerator and denominator.
+          CAVEAT TO STATE WHENEVER REPORTED: complaints with HPD's ambiguous "conducted or
+          attempted to conduct an inspection" message (unclear_count, ~10% of all complaints)
+          are excluded, so the true share could be higher (if most were not inspected) or
+          lower (if most were). Give unclear_count alongside this figure.
+
+    dimensions:
+      - name: resolution_outcome
+        # Classified from HPD's standard resolution messages (~95% of complaints use 14 texts).
+        # ORDER MATTERS: duplicate texts also mention 'still open' and 'conduct an inspection'.
+        # 'unclear' = HPD's generic "conducted or attempted to conduct an inspection" message.
+        sql: >
+          CASE
+            WHEN {CUBE}.resolution_description ILIKE '%duplicate%' THEN 'duplicate'
+            WHEN {CUBE}.resolution_description ILIKE ANY (ARRAY['%not able to gain access%', '%unable to complete the inspection%']) THEN 'no_access'
+            WHEN {CUBE}.resolution_description ILIKE '%conducted or attempted to conduct an inspection%' THEN 'unclear'
+            WHEN {CUBE}.resolution_description ILIKE '%conditions are still open%' THEN 'still_open'
+            WHEN {CUBE}.resolution_description ILIKE ANY (ARRAY['%inspected%', '%observed by the inspector%', '%time of the inspection%']) THEN 'inspected'
+            WHEN {CUBE}.resolution_description ILIKE ANY (ARRAY['%restored%', '%were corrected%', '%was corrected%', '%advised by a tenant%', '%verified that the complaint was addressed%']) THEN 'closed_without_inspection'
+            WHEN {CUBE}.resolution_description IS NULL THEN 'none'
+            ELSE 'other'
+          END
+        type: string
+        description: >
+          How HPD closed the complaint: inspected, no_access, closed_without_inspection,
+          duplicate, still_open, unclear (generic "conducted or attempted" message), none, other.
+      - name: unique_key
+        sql: unique_key
+        type: string
+        primary_key: true
+      - name: community_district
+        # 311 publishes '01 QUEENS', '12 BROOKLYN', 'Unspecified QUEENS', ...
+        # -> borough digit * 100 + district; anything else is NULL.
+        sql: >
+          (CASE substring(upper(btrim({CUBE}.community_board_raw))
+                          from '^[0-9][0-9]? (MANHATTAN|BRONX|BROOKLYN|QUEENS|STATEN ISLAND)$')
+             WHEN 'MANHATTAN' THEN 100 WHEN 'BRONX' THEN 200 WHEN 'BROOKLYN' THEN 300
+             WHEN 'QUEENS' THEN 400 WHEN 'STATEN ISLAND' THEN 500 END)
+          + substring(btrim({CUBE}.community_board_raw) from '^([0-9][0-9]?) ')::int
+        type: number
+        description: PLUTO-style community district code derived from 311's community_board field.
+      - name: created_date
+        sql: created_date
+        type: time
+        description: When the request was filed.
+      - name: status
+        sql: status
+        type: string
+      - name: descriptor
+        sql: descriptor
+        type: string
+        description: Scope of the problem (ENTIRE BUILDING / APARTMENT ONLY).
+      - name: descriptor_2
+        sql: descriptor_2
+        type: string
+        description: Problem (NO HEAT / NO HOT WATER / NO HEAT AND NO HOT WATER).
+      - name: bbl
+        sql: bbl
+        type: string

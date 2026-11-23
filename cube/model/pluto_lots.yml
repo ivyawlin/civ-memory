@@ -1,0 +1,32 @@
+cubes:
+  - name: pluto_lots
+    sql_table: public.src_pluto
+    description: >
+      Queens tax lots from PLUTO (NYC Open Data 64uk-42ks), latest annual release.
+      Used as the denominator for per-unit rates.
+
+    joins:
+      - name: community_districts
+        relationship: many_to_one
+        sql: "{pluto_lots.community_district} = {community_districts.cd}"
+
+    measures:
+      - name: residential_units
+        type: sum
+        sql: "NULLIF({CUBE}.units_res, '')::numeric"
+        description: Residential units (PLUTO unitsres), summed over tax lots.
+      - name: lots
+        type: count
+        description: Number of tax lots.
+
+    dimensions:
+      - name: bbl_raw
+        sql: bbl_raw
+        type: string
+        primary_key: true
+      - name: community_district
+        # PLUTO already publishes the PLUTO-style code ('401'); Joint Interest Areas
+        # (480-484) and other boroughs' codes drop out of the join to community_districts.
+        sql: "CASE WHEN btrim({CUBE}.cd_raw) ~ '^[1-5][0-9][0-9]$' THEN btrim({CUBE}.cd_raw)::int END"
+        type: number
+        description: PLUTO community district code.

@@ -1,0 +1,66 @@
+cubes:
+  - name: hpd_violations
+    sql_table: public.src_hpd_violations
+    description: >
+      HPD Housing Maintenance Code violations in Queens with inspection date on
+      or after 2023-11-19. Source: NYC Open Data wvxf-dwi5. One row per violation.
+
+    joins:
+      - name: community_districts
+        relationship: many_to_one
+        sql: "{hpd_violations.community_district} = {community_districts.cd}"
+
+    measures:
+      - name: count
+        type: count
+        description: Number of HPD violations (all classes, open and closed).
+      - name: open_count
+        type: count
+        filters:
+          - sql: "{CUBE}.violation_status = 'Open'"
+        description: Violations whose status is Open as of the last sync.
+      - name: class_c_count
+        type: count
+        filters:
+          - sql: "{CUBE}.class = 'C'"
+        description: Class C (immediately hazardous) violations. Heat violations are class C.
+      - name: heat_count
+        type: count
+        filters:
+          - sql: "{CUBE}.nov_description ~ '27-20(29|31)'"
+        description: >
+          Heat or hot-water violations: notice text cites Housing Maintenance Code
+          § 27-2029 (heat) or § 27-2031 (hot water).
+      - name: buildings
+        type: count_distinct
+        sql: bbl
+        description: Distinct buildings (BBL) with at least one violation.
+
+    dimensions:
+      - name: violation_id
+        sql: violation_id
+        type: string
+        primary_key: true
+      - name: community_district
+        # Regexes avoid {n,m} quantifiers: Cube YAML treats braces as member references.
+        # HPD publishes the bare district number ('1'..'14', plus Joint Interest Area codes
+        # like '81' and blanks). HARDCODES QUEENS: the sync keeps only boroid = 4 and does
+        # not store boroid. Codes outside the community_districts table drop out of joins.
+        sql: >
+          CASE WHEN btrim({CUBE}.community_board_raw) ~ '^[0-9][0-9]?$'
+               THEN 400 + btrim({CUBE}.community_board_raw)::int END
+        type: number
+        description: PLUTO-style community district code derived from HPD's communityboard field.
+      - name: inspection_date
+        sql: inspection_date
+        type: time
+        description: Date of the inspection that found the violation.
+      - name: class
+        sql: class
+        type: string
+      - name: violation_status
+        sql: violation_status
+        type: string
+      - name: bbl
+        sql: bbl
+        type: string
