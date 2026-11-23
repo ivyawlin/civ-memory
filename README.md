@@ -67,19 +67,20 @@ The tables are linked using BBL.
 
 | File | Description |
 |---|---|
-| `01_data_collection.ipynb` | Python data processing notebook |
-| `civ_memory_properties_sql.csv` | Cleaned property data |
-| `civ_memory_events_sql.csv` | Cleaned cross-agency event data |
-| `database_setup.sql` | PostgreSQL table creation and example SQL queries |
+| `pipeline/` | Raw CSVs → cleaned `properties` / `events` CSVs (`python -m pipeline.build`) |
+| `notebook/01_data_collection.ipynb` | Original exploration and validation notebook |
+| `db/schema.sql` | PostgreSQL table creation |
+| `db/examples.sql` | Example cross-agency SQL queries |
 
 ## 6. Database Setup
 
-1. Install PostgreSQL and pgAdmin.
-2. Create a database named `civ_memory`.
-3. Open the database in pgAdmin Query Tool.
-4. Run the table creation statements in `database_setup.sql`.
-5. Import `civ_memory_properties_sql.csv` into the `properties` table.
-6. Import `civ_memory_events_sql.csv` into the `events` table.
+1. Download `raw_data/` from the Google Drive folder into `data/`.
+2. Build the SQL-ready CSVs: `uv run python -m pipeline.build` (writes to `data/`).
+3. Create a database named `civ_memory` and run `db/schema.sql`.
+4. Import `data/civ_memory_properties_sql.csv` into the `properties` table.
+5. Import `data/civ_memory_events_sql.csv` into the `events` table.
+
+Example queries are in `db/examples.sql`. Run tests with `uv run pytest`.
 
 For both CSV imports, select CSV format, UTF-8 encoding, comma delimiter, and enable the header option.
 
