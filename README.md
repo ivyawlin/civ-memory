@@ -158,4 +158,8 @@ question and returns the most similar document chunks, their source URLs, and
 similarity scores. It uses `OPENAI_API_KEY` only to embed the incoming question;
 it never writes to `document_chunks`.
 
+`GET /properties/{bbl}` returns property details for a BBL. `GET
+/properties/{bbl}/events` returns the cross-agency event history for that BBL.
+Both property endpoints are read-only and use Neon only.
+
 The long-term goal is to support connected, traceable issue histories across government agencies.

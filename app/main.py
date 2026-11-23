@@ -2,10 +2,11 @@
 
 import os
 from contextlib import closing
+from datetime import datetime
 
 import psycopg2
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from openai import OpenAI, OpenAIError
 from pydantic import BaseModel, Field
@@ -52,6 +53,32 @@ class SearchResponse(BaseModel):
 
     question: str
     results: list[SearchResult]
+
+
+class PropertyResponse(BaseModel):
+    """Core parcel information for one BBL."""
+
+    bbl: str
+    address: str | None
+    borough: str | None
+    land_use: str | None
+    year_built: float | None
+    residential_units: int | None
+    number_of_floors: float | None
+
+
+class EventResponse(BaseModel):
+    """One historical agency record attached to a property."""
+
+    id: int
+    bbl: str | None
+    event_date: datetime | None
+    source: str | None
+    event_type: str | None
+    description: str | None
+    record_id: str | None
+    status: str | None
+    expiration_date: datetime | None
 
 
 def get_database_url() -> str:
@@ -142,3 +169,90 @@ def search_documents(request: SearchRequest) -> SearchResponse:
     ]
 
     return SearchResponse(question=request.question, results=results)
+
+
+@app.get("/properties/{bbl}", response_model=PropertyResponse)
+def get_property(bbl: str) -> PropertyResponse:
+    """Return property information for one Borough-Block-Lot identifier."""
+    try:
+        with closing(psycopg2.connect(get_database_url())) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    SELECT
+                        bbl,
+                        address,
+                        borough,
+                        land_use,
+                        year_built,
+                        residential_units,
+                        number_of_floors
+                    FROM properties
+                    WHERE bbl = %s
+                    """,
+                    (bbl,),
+                )
+                row = cursor.fetchone()
+    except psycopg2.Error as error:
+        raise HTTPException(status_code=503, detail="Neon property lookup is unavailable.") from error
+
+    if row is None:
+        raise HTTPException(status_code=404, detail="Property not found.")
+
+    return PropertyResponse(
+        bbl=row[0],
+        address=row[1],
+        borough=row[2],
+        land_use=row[3],
+        year_built=float(row[4]) if row[4] is not None else None,
+        residential_units=row[5],
+        number_of_floors=float(row[6]) if row[6] is not None else None,
+    )
+
+
+@app.get("/properties/{bbl}/events", response_model=list[EventResponse])
+def get_property_events(
+    bbl: str,
+    limit: int = Query(default=100, ge=1, le=500),
+) -> list[EventResponse]:
+    """Return recent cross-agency events associated with one BBL."""
+    try:
+        with closing(psycopg2.connect(get_database_url())) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    SELECT
+                        id,
+                        bbl,
+                        event_date,
+                        source,
+                        event_type,
+                        description,
+                        record_id,
+                        status,
+                        expiration_date
+                    FROM events
+                    WHERE bbl = %s
+                    ORDER BY event_date DESC NULLS LAST, id DESC
+                    LIMIT %s
+                    """,
+                    (bbl, limit),
+                )
+                rows = cursor.fetchall()
+    except psycopg2.Error as error:
+        raise HTTPException(status_code=503, detail="Neon event lookup is unavailable.") from error
+
+    return [
+        EventResponse(
+            id=row[0],
+            bbl=row[1],
+            event_date=row[2],
+            source=row[3],
+            event_type=row[4],
+            description=row[5],
+            record_id=row[6],
+            status=row[7],
+            expiration_date=row[8],
+        )
+        for row in rows
+    ]
