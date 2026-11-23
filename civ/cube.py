@@ -1,0 +1,56 @@
+"""Thin client for Cube's REST API (/cubejs-api/v1)."""
+import time
+from functools import lru_cache
+from typing import Dict
+
+import jwt
+import requests
+
+from . import config
+
+
+def _headers() -> dict:
+    now = int(time.time())
+    token = jwt.encode({"iat": now, "exp": now + 600}, config.CUBEJS_API_SECRET, algorithm="HS256")
+    return {"Authorization": token, "Content-Type": "application/json"}
+
+
+@lru_cache(maxsize=1)
+def meta() -> Dict[str, dict]:
+    """Every queryable member ('cube.member') -> {'kind', 'type', 'description'}."""
+    resp = requests.get(f"{config.CUBE_URL}/cubejs-api/v1/meta", headers=_headers(), timeout=30)
+    resp.raise_for_status()
+    members = {}
+    for cube in resp.json()["cubes"]:
+        for kind in ("measures", "dimensions"):
+            for m in cube[kind]:
+                members[m["name"]] = {"kind": kind[:-1], "type": m.get("type"),
+                                      "description": m.get("description") or m.get("title")}
+    return members
+
+
+def load(query: dict, timeout_s: int = 60) -> dict:
+    """Run a query, polling while Cube answers 'Continue wait'."""
+    deadline = time.time() + timeout_s
+    while True:
+        resp = requests.post(f"{config.CUBE_URL}/cubejs-api/v1/load",
+                             json={"query": query}, headers=_headers(), timeout=timeout_s)
+        body = resp.json()
+        if body.get("error") == "Continue wait" and time.time() < deadline:
+            time.sleep(1)
+            continue
+        if "error" in body:
+            raise ValueError(body["error"])
+        resp.raise_for_status()
+        return body
+
+
+def sql(query: dict) -> str:
+    """The SQL Cube would run for this query (no data is fetched)."""
+    import json
+    resp = requests.get(f"{config.CUBE_URL}/cubejs-api/v1/sql", params={"query": json.dumps(query)},
+                        headers=_headers(), timeout=30)
+    body = resp.json()
+    if "error" in body:
+        raise ValueError(body["error"])
+    return body["sql"]["sql"][0]

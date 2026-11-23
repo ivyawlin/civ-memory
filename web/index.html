@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Civ Memory</title>
+<style>
+  :root {
+    --bg: #f7f7f5; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6b66; --line: #e3e2dd;
+    --accent: #1f5f8b; --accent-soft: #e6eff6; --doc: #7a4b0f; --doc-soft: #f7ecdc; --mark: #ffe58a;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #161615; --panel: #1f1f1d; --ink: #ecebe6; --muted: #9a9993; --line: #33322f;
+      --accent: #7fb5dc; --accent-soft: #1d2f3d; --doc: #e0b77a; --doc-soft: #3a2d1b; --mark: #6b5a12;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  header { padding: 14px 20px; border-bottom: 1px solid var(--line); display: flex; gap: 12px; align-items: baseline; }
+  header h1 { font-size: 17px; margin: 0; }
+  header span { color: var(--muted); font-size: 13px; }
+  main { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 16px; padding: 16px 20px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px; min-width: 0; }
+  textarea { width: 100%; min-height: 84px; padding: 10px; font: inherit; color: inherit; background: var(--bg);
+             border: 1px solid var(--line); border-radius: 6px; resize: vertical; }
+  .row { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+  button { font: inherit; cursor: pointer; border-radius: 6px; border: 1px solid var(--line);
+           background: var(--panel); color: var(--ink); padding: 6px 12px; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--panel); }
+  button:disabled { opacity: .5; cursor: wait; }
+  #answer { margin-top: 16px; }
+  #answer p { margin: 0 0 10px; }
+  #answer ul { margin: 0 0 10px; padding-left: 20px; }
+  .turn { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 12px; }
+  .turn:first-child { border-top: 0; margin-top: 0; padding-top: 0; }
+  .turn .q { font-weight: 600; margin-bottom: 8px; }
+  .cite { display: inline-block; padding: 0 6px; margin: 0 1px; border-radius: 4px; border: 0;
+          font-size: 12px; line-height: 18px; vertical-align: 1px; }
+  .cite.m { background: var(--accent-soft); color: var(--accent); }
+  .cite.d { background: var(--doc-soft); color: var(--doc); }
+  .cite.missing { text-decoration: line-through; opacity: .6; }
+  .meta { color: var(--muted); font-size: 13px; }
+  #detail h2 { font-size: 15px; margin: 0 0 6px; }
+  #detail dl { margin: 8px 0; font-size: 13px; }
+  #detail dt { font-weight: 600; margin-top: 6px; }
+  #detail dd { margin: 0; color: var(--muted); }
+  .tablewrap { overflow-x: auto; margin-top: 8px; }
+  table { border-collapse: collapse; font-size: 13px; width: 100%; }
+  th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .page { white-space: pre-wrap; font-size: 13px; max-height: 420px; overflow-y: auto;
+          background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 10px; margin-top: 8px; }
+  mark { background: var(--mark); color: inherit; }
+  details { margin-top: 12px; font-size: 13px; }
+  .error { color: #b3261e; }
+</style>
+</head>
+<body>
+<header><h1>Civ Memory</h1><span>Queens · 311, HPD and public documents</span></header>
+<main>
+  <section class="panel">
+    <textarea id="q" placeholder="Ask a question that crosses agencies…"></textarea>
+    <div class="row">
+      <button class="primary" id="ask">Ask</button>
+      <button id="example">Cooling-law hearing prep</button>
+      <button id="reset">New conversation</button>
+    </div>
+    <div id="answer"></div>
+    <div id="footer" class="meta"></div>
+  </section>
+  <aside class="panel" id="detail"><p class="meta">Click a citation to see its source: the metric definition and data, or the passage in its document.</p></aside>
+</main>
+<script>
+const EXAMPLE = "Before the cooling-law hearing: how do heat complaints by community district compare with HPD violations, and what did the testimony and health reports say?";
+const $ = (id) => document.getElementById(id);
+let turns = [];  // [{question, result}]; earlier turns are sent as history for follow-ups
+
+function el(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") e.className = v; else if (k.startsWith("on")) e.addEventListener(k.slice(2), v); else e.setAttribute(k, v);
+  }
+  for (const k of kids) e.append(k instanceof Node ? k : document.createTextNode(String(k)));
+  return e;
+}
+
+// Render model text safely: paragraphs, "- " bullets, **bold**, and [M1]/[D12] citation chips.
+function renderInline(text, result) {
+  const frag = document.createDocumentFragment();
+  for (const part of text.split(/(\[[MD]\d+\]|\*\*[^*]+\*\*)/)) {
+    const cite = part.match(/^\[([MD])(\d+)\]$/);
+    if (cite) {
+      const id = cite[1] + cite[2], kind = cite[1] === "M" ? "m" : "d";
+      const known = kind === "m" ? result.metrics[id] : result.passages[id];
+      frag.append(el("button", { class: `cite ${kind}${known ? "" : " missing"}`,
+        title: known ? "Show source" : "Cited but not returned by any tool", onclick: () => known && show(result, kind, id) }, id));
+    } else if (/^\*\*[^*]+\*\*$/.test(part)) {
+      frag.append(el("strong", {}, part.slice(2, -2)));
+    } else if (part) {
+      frag.append(document.createTextNode(part));
+    }
+  }
+  return frag;
+}
+
+function renderAnswer(text, result) {
+  const box = document.createDocumentFragment();
+  for (const block of text.split(/\n\s*\n/)) {
+    const lines = block.split("\n").filter(l => l.trim());
+    if (lines.length && lines.every(l => /^\s*[-*•]\s+/.test(l))) {
+      const ul = el("ul");
+      for (const l of lines) ul.append(el("li", {}, renderInline(l.replace(/^\s*[-*•]\s+/, ""), result)));
+      box.append(ul);
+    } else if (lines.length) {
+      box.append(el("p", {}, renderInline(lines.join(" ").replace(/^#+\s*/, ""), result)));
+    }
+  }
+  return box;
+}
+
+function renderTurns() {
+  $("answer").replaceChildren(...turns.map(({ question, result }) =>
+    el("div", { class: "turn" }, el("div", { class: "q" }, question),
+       result ? renderAnswer(result.answer || "(no answer)", result) : el("p", { class: "meta" }, "Querying metrics and documents…"))));
+}
+
+const isNum = (v) => v !== null && v !== "" && !isNaN(Number(v));
+const label = (member) => member.split(".").slice(1).join(".").replace(/_/g, " ");
+
+function show(result, kind, id) {
+  const d = $("detail"); d.replaceChildren();
+  if (kind === "m") {
+    const m = result.metrics[id];
+    d.append(el("h2", {}, `${id} · verified metric`));
+    const dl = el("dl");
+    for (const [member, def] of Object.entries(m.definitions)) dl.append(el("dt", {}, member), el("dd", {}, def || "—"));
+    const q = m.query;
+    if (q.filters?.length) dl.append(el("dt", {}, "Filters"), el("dd", {}, q.filters.map(f => `${f.member} ${f.operator} ${f.values.join(", ")}`).join("; ")));
+    for (const t of q.timeDimensions || []) dl.append(el("dt", {}, "Time"), el("dd", {}, `${t.dimension} ${t.dateRange ? t.dateRange.join(" to ") : "(all)"} ${t.granularity ? "by " + t.granularity : ""}`));
+    dl.append(el("dt", {}, "Data as of"), el("dd", {}, Object.entries(m.data_as_of).map(([k, v]) => `${k}: ${v ? new Date(v).toLocaleString() : "never synced"}`).join("; ") || "—"));
+    d.append(dl);
+    const rows = m.rows; if (!rows.length) { d.append(el("p", { class: "meta" }, "No rows.")); return; }
+    const cols = Object.keys(rows[0]);
+    const table = el("table", {}, el("thead", {}, el("tr", {}, ...cols.map(c => el("th", { class: isNum(rows[0][c]) ? "num" : "" }, label(c))))));
+    const tb = el("tbody");
+    for (const r of rows) tb.append(el("tr", {}, ...cols.map(c => el("td", { class: isNum(r[c]) ? "num" : "" }, isNum(r[c]) ? Number(r[c]).toLocaleString() : (r[c] ?? "—")))));
+    table.append(tb); d.append(el("div", { class: "tablewrap" }, table));
+    if (m.truncated) d.append(el("p", { class: "meta" }, "Truncated at 200 rows."));
+  } else {
+    const p = result.passages[id];
+    d.append(el("h2", {}, p.title));
+    d.append(el("div", { class: "meta" }, [p.kind === "source" ? "original source" : "corpus summary", p.agency, p.doc_type, p.published_date, `page ${p.page_no}`].filter(Boolean).join(" · ")));
+    const links = el("div", { class: "row" }, el("a", { href: `/pdf/${encodeURIComponent(p.slug)}#page=${p.page_no}`, target: "_blank" }, `Open PDF at page ${p.page_no}`));
+    if (p.url) links.append(el("a", { href: p.url, target: "_blank", rel: "noopener" }, "Original source"));
+    d.append(links);
+    const page = el("div", { class: "page" }, "Loading page…"); d.append(page);
+    fetch(`/api/chunk/${p.chunk_id}`).then(r => r.json()).then(c => {
+      const t = c.page_text;
+      const mark = el("mark", {}, t.slice(c.char_start, c.char_end));
+      page.replaceChildren(t.slice(0, c.char_start), mark, t.slice(c.char_end));
+      mark.scrollIntoView({ block: "center" });
+    });
+  }
+}
+
+async function ask() {
+  const question = $("q").value.trim(); if (!question) return;
+  const history = turns.filter(t => t.result).flatMap(t => [
+    { role: "user", content: t.question }, { role: "assistant", content: t.result.answer || "" }]);
+  const turn = { question, result: null }; turns.push(turn);
+  $("ask").disabled = true; $("q").value = ""; renderTurns(); $("footer").replaceChildren();
+  try {
+    const resp = await fetch("/api/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question, history }) });
+    const body = await resp.json();
+    if (!resp.ok) throw new Error(body.detail || resp.statusText);
+    turn.result = body; renderTurns();
+    const c = body.cost;
+    const trace = el("details", {}, el("summary", {}, `${body.trace.length} tool calls`),
+      ...body.trace.map(t => el("div", { class: t.ok ? "" : "error" }, `${t.tool} ${JSON.stringify(t.args)}${t.ok ? "" : " → " + t.error}`)));
+    $("footer").replaceChildren(`${body.model} · ${c.calls} model calls · ${(c.input_tokens + c.output_tokens).toLocaleString()} tokens · $${c.claude_equiv_usd.toFixed(4)} at Claude Haiku prices`, trace);
+  } catch (e) {
+    turns.pop(); renderTurns();
+    $("answer").append(el("p", { class: "error" }, String(e.message || e)));
+  } finally { $("ask").disabled = false; }
+}
+
+$("ask").addEventListener("click", ask);
+$("example").addEventListener("click", () => { $("q").value = EXAMPLE; });
+$("reset").addEventListener("click", () => { turns = []; renderTurns(); $("footer").replaceChildren();
+  $("detail").replaceChildren(el("p", { class: "meta" }, "Click a citation to see its source.")); });
+$("q").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) ask(); });
+</script>
+</body>
+</html>
