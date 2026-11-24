@@ -116,11 +116,15 @@ This example returns records associated with 1-55 Borden Avenue, Queens, includi
 - PostgreSQL database setup
 - Cross-agency SQL queries
 
+**Completed:**
+
+- pgvector document retrieval with 177 embedded Queens-corpus chunks
+- OpenAI embedding generation using `text-embedding-3-small` (1536 dimensions)
+- FastAPI semantic-search endpoint backed by Neon
+
 **Not yet implemented:**
 
-- FastAPI backend
-- pgvector and document embeddings
-- AI-powered retrieval and summaries
+- AI-generated answers based on retrieved evidence
 - Frontend dashboard
 - Automated daily data updates
 
@@ -129,9 +133,34 @@ The current integration establishes property-level associations between records.
 ## 9. Proposed Next Steps
 
 1. Validate data quality and BBL matching coverage.
-2. Connect PostgreSQL to FastAPI.
-3. Build an API endpoint to retrieve property-level event histories.
+2. Add property-level event-history endpoints.
+3. Add evidence-grounded AI summaries with source citations.
 4. Develop a simple timeline interface.
-5. Integrate document retrieval and AI-powered summaries.
+5. Add automated daily data updates.
+
+## 10. Run the document search API
+
+Install the backend dependencies:
+
+```bash
+python -m pip install -r requirements.txt
+```
+
+Start the local server from the project root:
+
+```bash
+python -m uvicorn app.main:app --reload
+```
+
+The interactive API documentation is available at `http://127.0.0.1:8000/docs`.
+
+`GET /health` confirms the API can connect to Neon. `POST /search` accepts a
+question and returns the most similar document chunks, their source URLs, and
+similarity scores. It uses `OPENAI_API_KEY` only to embed the incoming question;
+it never writes to `document_chunks`.
+
+`GET /properties/{bbl}` returns property details for a BBL. `GET
+/properties/{bbl}/events` returns the cross-agency event history for that BBL.
+Both property endpoints are read-only and use Neon only.
 
 The long-term goal is to support connected, traceable issue histories across government agencies.

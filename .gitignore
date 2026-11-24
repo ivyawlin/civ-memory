@@ -230,3 +230,6 @@ civexp/
 Civ Memory – Queens Corpus*/
 .key
 corpus_pdf/
+
+# Local environment variables
+.env
