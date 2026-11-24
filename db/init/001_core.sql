@@ -180,3 +180,26 @@ CREATE TABLE tool_calls (
     error        TEXT
 );
 CREATE INDEX ON tool_calls (question_id);
+
+-- ---------------------------------------------------------------- conversations
+-- Saved chats for the UI. No users yet: every conversation is visible to everyone who can
+-- reach the app (auth is a tracked issue). An assistant message keeps the agent's full
+-- result (metrics, passages, trace, cost) so citations still open when a chat is reloaded.
+CREATE TABLE conversations (
+    id          TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    title       TEXT NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX ON conversations (updated_at DESC);
+
+CREATE TABLE messages (
+    id               BIGSERIAL PRIMARY KEY,
+    conversation_id  TEXT NOT NULL REFERENCES conversations (id) ON DELETE CASCADE,
+    role             TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+    content          TEXT NOT NULL,
+    question_id      TEXT,      -- assistant only: joins to llm_calls / tool_calls
+    result           JSONB,     -- assistant only: the agent's full response
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX ON messages (conversation_id, id);
