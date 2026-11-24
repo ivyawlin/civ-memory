@@ -1,0 +1,55 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      # Same image as docker-compose.yml, so the Cube SQL tests run against the real engine.
+      postgres:
+        image: pgvector/pgvector:0.8.5-pg17
+        env:
+          POSTGRES_DB: civ_memory
+          POSTGRES_USER: civ
+          POSTGRES_PASSWORD: civ
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U civ -d civ_memory"
+          --health-interval 2s
+          --health-retries 30
+
+    env:
+      DATABASE_URL: postgresql://civ:civ@localhost:5433/civ_memory
+      CIV_REQUIRE_DB: "1" # fail, don't skip, if Postgres is unreachable
+      # No API keys: the test suite must never call OpenRouter, Socrata, Census, or Cube.
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Apply schema
+        # docker-entrypoint-initdb.d is not available for service containers; apply it directly.
+        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/init/001_core.sql
+
+      - name: Run tests
+        run: uv run pytest -q

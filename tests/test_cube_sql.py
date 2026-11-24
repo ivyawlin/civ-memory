@@ -1,5 +1,6 @@
 """Runs the SQL that ships in the Cube model against Postgres, so tests check what
 Cube actually executes. Skipped when the local database is not running."""
+import os
 from pathlib import Path
 
 import psycopg
@@ -24,6 +25,8 @@ def conn():
         with psycopg.connect(config.DATABASE_URL, connect_timeout=2) as c:
             yield c
     except psycopg.OperationalError:
+        if os.environ.get("CIV_REQUIRE_DB"):  # set in CI: a missing DB is a failure, not a skip
+            raise
         pytest.skip("Postgres not running (docker compose up -d)")
 
 

@@ -41,7 +41,7 @@ Not built yet: `building_lookup`, DOB/OATH/PLUTO sync, the tracked-issue dashboa
 
 Python is managed with `uv` (system Python is 3.9 with no pandas, so always use `uv run`).
 - `uv sync`: install deps. `docker compose up -d`: start Postgres, Cube, and Gotenberg.
-- `uv run pytest`: all tests. `tests/test_cube_sql.py` needs Postgres running and skips otherwise. Run one test with `uv run pytest tests/test_civ.py::test_chunk_offsets_slice_back_to_text`.
+- `uv run pytest`: all tests. `tests/test_cube_sql.py` needs Postgres running and skips otherwise (`CIV_REQUIRE_DB=1` turns the skip into a failure; CI sets it). CI is `.github/workflows/tests.yml`: a pgvector service container plus `db/init/001_core.sql`, no API keys. Run one test with `uv run pytest tests/test_civ.py::test_chunk_offsets_slice_back_to_text`.
 - `uv run python -m civ.census [acs5|dec2020]`: Census tract population, both sources by default (needs `CENSUS_API_KEY`).
 - `uv run python -m civ.sync [311_heat|hpd_violations|pluto|tract_cdta]`: Socrata → Postgres. The first run backfills about 3 years and is slow (minutes per dataset). Set `SOCRATA_APP_TOKEN` to avoid 503s.
 - `uv run python -m civ.ingest convert` (corpus .docx → PDF), `... fetch-sources [id]` (original sources → PDF), then `... load` (all PDFs → chunks and embeddings; re-run after changing chunking).
