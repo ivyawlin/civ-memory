@@ -20,11 +20,15 @@ services:
     ports:
       - "4000:4000"
     environment:
+      # Defaults to the local postgres service. Set CUBE_DB_* in .env to point Cube at Neon
+      # (CUBE_DB_SSL=true); keep them matching DATABASE_URL so Cube and the app see the same data.
       CUBEJS_DB_TYPE: postgres
-      CUBEJS_DB_HOST: postgres
-      CUBEJS_DB_NAME: civ_memory
-      CUBEJS_DB_USER: civ
-      CUBEJS_DB_PASS: ${POSTGRES_PASSWORD:-civ}
+      CUBEJS_DB_HOST: ${CUBE_DB_HOST:-postgres}
+      CUBEJS_DB_PORT: ${CUBE_DB_PORT:-5432}
+      CUBEJS_DB_NAME: ${CUBE_DB_NAME:-civ_memory}
+      CUBEJS_DB_USER: ${CUBE_DB_USER:-civ}
+      CUBEJS_DB_PASS: ${CUBE_DB_PASS:-${POSTGRES_PASSWORD:-civ}}
+      CUBEJS_DB_SSL: ${CUBE_DB_SSL:-false}
       CUBEJS_API_SECRET: ${CUBEJS_API_SECRET:-dev-only-secret-change-me-0123456789abcdef}
       CUBEJS_DEV_MODE: "true"
     volumes:

@@ -46,14 +46,17 @@ Requires [uv](https://docs.astral.sh/uv/) and Docker. Always run Python through 
 ```bash
 uv sync                      # install dependencies
 cp .env.example .env         # then fill in keys (see below)
-docker compose up -d         # Postgres + pgvector (port 5433), Cube (4000), Gotenberg (3001)
+docker compose up -d         # Cube (4000), Gotenberg (3001), local Postgres for tests (5433)
 ```
+
+The shared database is **Neon** (project `civ-memory`, branch `production`), and it's already loaded with the synced data and the documents. To use it, sign in with `neon login` and run `neon connection-string --project-id soft-hat-51863543 --branch production`. Put the result in `DATABASE_URL`, and copy its parts into `CUBE_DB_*` (see `.env.example`). Without these settings, both the app and Cube use the local Docker Postgres. A local database starts empty, so you'd run **Load data** below yourself.
 
 Key settings in `.env`:
 
 | Variable | Used for |
 |---|---|
-| `DATABASE_URL` | The app database (the shared Neon database, or local Docker Postgres) |
+| `DATABASE_URL` | The app database: the shared Neon database, or local Docker Postgres |
+| `CUBE_DB_*` | Cube's database. Must match `DATABASE_URL`; `CUBE_DB_SSL=true` for Neon |
 | `TEST_DATABASE_URL` | Tests only. Must be a local database; the suite refuses to run otherwise |
 | `OPENROUTER_API_KEY`, `CIV_MODEL` | The agent's model. `CIV_MODEL` has no default, so nothing spends money unless you choose a model |
 | `SOCRATA_APP_TOKEN` | Optional; avoids NYC Open Data rate limits |
@@ -71,7 +74,9 @@ uv run python -m civ.ingest fetch-sources
 uv run python -m civ.ingest load       # PDFs → chunks + embeddings
 ```
 
-The document corpus isn't in git. Put `Civ Memory – Queens Corpus (Nov 2026)/` in the repo root, or set `CIV_CORPUS_DIR`.
+The document corpus isn't in git. Put `Civ Memory – Queens Corpus (Nov 2026)/` in the repo root, or set `CIV_CORPUS_DIR`. On Neon, search and citations work without it. Opening a cited PDF still reads `corpus_pdf/` from your own disk, so run `civ.ingest convert` and `fetch-sources` locally if you want those links to work.
+
+Neon's free plan has 1 GB of storage and 100 compute-hours a month, and its compute sleeps after 5 idle minutes. Don't point anything that polls continuously at it, such as a health check or a CI job.
 
 ## Run
 
