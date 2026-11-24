@@ -30,3 +30,40 @@ cubes:
         sql: "CASE WHEN btrim({CUBE}.cd_raw) ~ '^[1-5][0-9][0-9]$' THEN btrim({CUBE}.cd_raw)::int END"
         type: number
         description: PLUTO community district code.
+
+      # Per-lot details for building lookups (query ungrouped, filtered on bbl).
+      - name: bbl
+        # Published as '4087860042.00000000'; normalized to the 10-digit form the 311 and HPD
+        # cubes use, so one BBL filters all three. Anything not shaped like a BBL is NULL.
+        sql: >
+          CASE WHEN btrim({CUBE}.bbl_raw) ~ '^[1-5][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]([.]0*)?$'
+               THEN left(btrim({CUBE}.bbl_raw), 10) END
+        type: string
+        description: Borough-block-lot, 10 digits (e.g. 4087860042). Join key across agencies.
+      - name: borough
+        # Derived from the bbl dimension, so the two can't disagree on what a valid BBL is.
+        sql: >
+          CASE left({CUBE.bbl}, 1)
+            WHEN '1' THEN 'Manhattan' WHEN '2' THEN 'Bronx' WHEN '3' THEN 'Brooklyn'
+            WHEN '4' THEN 'Queens' WHEN '5' THEN 'Staten Island' END
+        type: string
+        description: Borough, from the BBL's first digit.
+      - name: address
+        sql: "NULLIF(btrim({CUBE}.address), '')"
+        type: string
+        description: Lot address as published in PLUTO.
+      - name: year_built
+        # PLUTO uses 0 for unknown.
+        sql: >
+          CASE WHEN btrim({CUBE}.year_built) ~ '^[0-9]+([.]0*)?$'
+               THEN NULLIF(btrim({CUBE}.year_built)::numeric::int, 0) END
+        type: number
+        description: Year the building was built (PLUTO yearbuilt). Empty when PLUTO records it as unknown (0).
+      - name: num_floors
+        sql: >
+          CASE WHEN btrim({CUBE}.num_floors) ~ '^[0-9]+([.][0-9]+)?$'
+               THEN NULLIF(btrim({CUBE}.num_floors)::numeric, 0) END
+        type: number
+        description: >
+          Number of floors in the tallest building on the lot (PLUTO numfloors). Empty when PLUTO
+          records 0, which means no building (vacant lot) or unknown.

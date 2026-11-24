@@ -1,5 +1,6 @@
 """Runs the SQL that ships in the Cube model against Postgres, so tests check what
 Cube actually executes. Skipped when the test database is not available (see conftest.py)."""
+import re
 from pathlib import Path
 
 import psycopg
@@ -10,11 +11,28 @@ import yaml
 MODEL = Path(__file__).resolve().parent.parent / "cube" / "model"
 
 
-def _dimension_sql(cube_file: str, dimension: str) -> str:
-    """The dimension's SQL from the YAML, with '%' escaped for psycopg parameter queries
-    (ILIKE patterns would otherwise be read as placeholders)."""
+def _raw_dimension_sql(cube_file: str, dimension: str) -> str:
+    """The dimension's SQL from the YAML, with {CUBE.other} references to dimensions in the
+    same cube expanded (as Cube does), so derived dimensions test what Cube runs."""
     cube = yaml.safe_load((MODEL / cube_file).read_text())["cubes"][0]
-    return next(d["sql"] for d in cube["dimensions"] if d["name"] == dimension).replace("%", "%%")
+    sql = next(d["sql"] for d in cube["dimensions"] if d["name"] == dimension)
+    return re.sub(r"\{CUBE\.(\w+)\}", lambda m: f"({_raw_dimension_sql(cube_file, m.group(1))})", sql)
+
+
+def _dimension_sql(cube_file: str, dimension: str) -> str:
+    """As above, with '%' escaped for psycopg parameter queries (ILIKE patterns would
+    otherwise be read as placeholders)."""
+    return _raw_dimension_sql(cube_file, dimension).replace("%", "%%")
+
+
+def test_model_sql_has_no_backslashes():
+    """Cube builds SQL through JavaScript template strings, which drop backslashes: a regex
+    written as \\. reaches Postgres as '.', matching any character. These tests read the YAML
+    directly and would miss it, so use [.] (or another character class) instead."""
+    offenders = [f"{f.relative_to(MODEL)}:{n}" for f in MODEL.rglob("*.yml")
+                 for n, line in enumerate(f.read_text().splitlines(), 1)
+                 if "\\" in line and not line.lstrip().startswith("#")]
+    assert not offenders, offenders
 
 
 @pytest.fixture(scope="module")
@@ -98,3 +116,34 @@ def test_census_cdta_to_district(conn, cdta, expected):
         LEFT JOIN community_districts d ON ({expr}) = d.cd
     """, (cdta,)).fetchone()
     assert row[0] == expected
+
+
+def _pluto(conn, dimension, column, raw):
+    expr = _dimension_sql("pluto_lots.yml", dimension).replace("{CUBE}", "src")
+    return conn.execute(f"SELECT {expr} FROM (SELECT %s::text AS {column}) src", (raw,)).fetchone()[0]
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("4087860042.00000000", "4087860042"), ("4087860042", "4087860042"), (" 4087860042.0 ", "4087860042"),
+    ("4087860042.5", None), ("408786004", None), ("40878600425", None), ("4087860042X00", None), ("6087860042", None), ("", None), (None, None),
+])
+def test_pluto_bbl_matches_other_agencies_format(conn, raw, expected):
+    assert _pluto(conn, "bbl", "bbl_raw", raw) == expected
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("4087860042.00000000", "Queens"), ("1000010001", "Manhattan"), ("junk", None), (None, None),
+    ("4087860042.5", None),  # same input bbl rejects: borough must agree with bbl
+])
+def test_pluto_borough(conn, raw, expected):
+    assert _pluto(conn, "borough", "bbl_raw", raw) == expected
+
+
+@pytest.mark.parametrize("raw,expected", [("1931", 1931), ("1931.0", 1931), ("0", None), ("", None), (None, None)])
+def test_pluto_year_built(conn, raw, expected):
+    assert _pluto(conn, "year_built", "year_built", raw) == expected
+
+
+@pytest.mark.parametrize("raw,expected", [("6", 6), ("2.5", 2.5), ("0", None), ("0.0", None), ("", None), ("n/a", None)])
+def test_pluto_num_floors(conn, raw, expected):
+    assert _pluto(conn, "num_floors", "num_floors", raw) == expected
