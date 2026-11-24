@@ -18,17 +18,20 @@ jobs:
     timeout-minutes: 15
 
     services:
-      # Same image as docker-compose.yml, so the Cube SQL tests run against the real engine.
+      # Matches Neon production (Postgres 18.7, pgvector 0.8.7), so tests run on the engine the app uses.
+      # Check after Neon upgrades: SELECT version(); SELECT extversion FROM pg_extension WHERE extname = 'vector';
       postgres:
-        image: pgvector/pgvector:0.8.5-pg17
+        image: pgvector/pgvector:0.8.7-pg18
         env:
           POSTGRES_DB: civ_memory
           POSTGRES_USER: civ
           POSTGRES_PASSWORD: civ
         ports:
           - 5433:5432
+        # -h 127.0.0.1: the image's first-start init server listens only on the socket, then restarts.
+        # A TCP check passes only once the real server is up, so the schema step can't hit the restart.
         options: >-
-          --health-cmd "pg_isready -U civ -d civ_memory"
+          --health-cmd "pg_isready -h 127.0.0.1 -U civ -d civ_memory"
           --health-interval 2s
           --health-retries 30
 
