@@ -1,13 +1,12 @@
 """Conversation persistence through the HTTP API. The agent is replaced by a fake, so no
-model is called. Needs Postgres (skips without it unless CIV_REQUIRE_DB is set)."""
-import os
+model is called. Needs the test database (see conftest.py)."""
 from datetime import datetime, timezone
 
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
-from civ import api, config, conversations
+from civ import api, conversations
 from civ.conversations import TITLE_CHARS, title_from
 
 
@@ -25,13 +24,7 @@ def test_title_empty():
 
 
 @pytest.fixture
-def client(monkeypatch):
-    try:
-        psycopg.connect(config.DATABASE_URL, connect_timeout=2).close()
-    except psycopg.OperationalError:
-        if os.environ.get("CIV_REQUIRE_DB"):
-            raise
-        pytest.skip("Postgres not running (docker compose up -d)")
+def client(monkeypatch, test_db_url):
 
     calls = []
 
@@ -49,7 +42,7 @@ def client(monkeypatch):
     created = []
     c.created = created
     yield c
-    with psycopg.connect(config.DATABASE_URL) as conn:  # the dev DB is shared: clean up
+    with psycopg.connect(test_db_url) as conn:  # the local DB may double as a dev DB: clean up
         for cid in created:
             conversations.delete(conn, cid)
 
@@ -101,7 +94,7 @@ def test_unknown_conversation_is_404_before_calling_the_model(client):
     assert r.status_code == 404 and client.calls == []
 
 
-def test_rename_and_delete(client):
+def test_rename_and_delete(client, test_db_url):
     cid = _ask(client, "to rename").json()["conversation_id"]
     assert client.patch(f"/api/conversations/{cid}", json={"title": "  Cooling  law "}).status_code == 200
     assert client.get(f"/api/conversations/{cid}").json()["title"] == "Cooling law"
@@ -109,7 +102,7 @@ def test_rename_and_delete(client):
     assert client.delete(f"/api/conversations/{cid}").status_code == 200
     assert client.get(f"/api/conversations/{cid}").status_code == 404
     assert client.delete(f"/api/conversations/{cid}").status_code == 404
-    with psycopg.connect(config.DATABASE_URL) as conn:  # messages cascade
+    with psycopg.connect(test_db_url) as conn:  # messages cascade
         assert conn.execute("SELECT count(*) FROM messages WHERE conversation_id = %s",
                             (cid,)).fetchone()[0] == 0
 

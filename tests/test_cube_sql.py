@@ -1,13 +1,11 @@
 """Runs the SQL that ships in the Cube model against Postgres, so tests check what
-Cube actually executes. Skipped when the local database is not running."""
-import os
+Cube actually executes. Skipped when the test database is not available (see conftest.py)."""
 from pathlib import Path
 
 import psycopg
 import pytest
 import yaml
 
-from civ import config
 
 MODEL = Path(__file__).resolve().parent.parent / "cube" / "model"
 
@@ -20,14 +18,9 @@ def _dimension_sql(cube_file: str, dimension: str) -> str:
 
 
 @pytest.fixture(scope="module")
-def conn():
-    try:
-        with psycopg.connect(config.DATABASE_URL, connect_timeout=2) as c:
-            yield c
-    except psycopg.OperationalError:
-        if os.environ.get("CIV_REQUIRE_DB"):  # set in CI: a missing DB is a failure, not a skip
-            raise
-        pytest.skip("Postgres not running (docker compose up -d)")
+def conn(test_db_url):
+    with psycopg.connect(test_db_url) as c:
+        yield c
 
 
 def _district_after_join(conn, cube_file: str, raw):
