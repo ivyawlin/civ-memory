@@ -1,0 +1,69 @@
+cubes:
+  - name: pluto_lots
+    sql_table: public.src_pluto
+    description: >
+      Queens tax lots from PLUTO (NYC Open Data 64uk-42ks), latest annual release.
+      Used as the denominator for per-unit rates.
+
+    joins:
+      - name: community_districts
+        relationship: many_to_one
+        sql: "{pluto_lots.community_district} = {community_districts.cd}"
+
+    measures:
+      - name: residential_units
+        type: sum
+        sql: "NULLIF({CUBE}.units_res, '')::numeric"
+        description: Residential units (PLUTO unitsres), summed over tax lots.
+      - name: lots
+        type: count
+        description: Number of tax lots.
+
+    dimensions:
+      - name: bbl_raw
+        sql: bbl_raw
+        type: string
+        primary_key: true
+      - name: community_district
+        # PLUTO already publishes the PLUTO-style code ('401'); Joint Interest Areas
+        # (480-484) and other boroughs' codes drop out of the join to community_districts.
+        sql: "CASE WHEN btrim({CUBE}.cd_raw) ~ '^[1-5][0-9][0-9]$' THEN btrim({CUBE}.cd_raw)::int END"
+        type: number
+        description: PLUTO community district code.
+
+      # Per-lot details for building lookups (query ungrouped, filtered on bbl).
+      - name: bbl
+        # Published as '4087860042.00000000'; normalized to the 10-digit form the 311 and HPD
+        # cubes use, so one BBL filters all three. Anything not shaped like a BBL is NULL.
+        sql: >
+          CASE WHEN btrim({CUBE}.bbl_raw) ~ '^[1-5][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]([.]0*)?$'
+               THEN left(btrim({CUBE}.bbl_raw), 10) END
+        type: string
+        description: Borough-block-lot, 10 digits (e.g. 4087860042). Join key across agencies.
+      - name: borough
+        # Derived from the bbl dimension, so the two can't disagree on what a valid BBL is.
+        sql: >
+          CASE left({CUBE.bbl}, 1)
+            WHEN '1' THEN 'Manhattan' WHEN '2' THEN 'Bronx' WHEN '3' THEN 'Brooklyn'
+            WHEN '4' THEN 'Queens' WHEN '5' THEN 'Staten Island' END
+        type: string
+        description: Borough, from the BBL's first digit.
+      - name: address
+        sql: "NULLIF(btrim({CUBE}.address), '')"
+        type: string
+        description: Lot address as published in PLUTO.
+      - name: year_built
+        # PLUTO uses 0 for unknown.
+        sql: >
+          CASE WHEN btrim({CUBE}.year_built) ~ '^[0-9]+([.]0*)?$'
+               THEN NULLIF(btrim({CUBE}.year_built)::numeric::int, 0) END
+        type: number
+        description: Year the building was built (PLUTO yearbuilt). Empty when PLUTO records it as unknown (0).
+      - name: num_floors
+        sql: >
+          CASE WHEN btrim({CUBE}.num_floors) ~ '^[0-9]+([.][0-9]+)?$'
+               THEN NULLIF(btrim({CUBE}.num_floors)::numeric, 0) END
+        type: number
+        description: >
+          Number of floors in the tallest building on the lot (PLUTO numfloors). Empty when PLUTO
+          records 0, which means no building (vacant lot) or unknown.

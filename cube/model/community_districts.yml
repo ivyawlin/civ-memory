@@ -1,0 +1,23 @@
+cubes:
+  - name: community_districts
+    sql_table: public.community_districts
+    description: >
+      Community districts, PLUTO-style code (borough digit * 100 + district, e.g. 401 = Queens CD 1).
+      Shared dimension for every agency dataset. NOTE: seeded with Queens only (db/init/001_core.sql);
+      add rows for other boroughs to extend coverage.
+
+    dimensions:
+      - name: cd
+        sql: cd
+        type: number
+        primary_key: true
+        public: true
+        description: PLUTO-style community district code (401-414 for Queens).
+      - name: number
+        sql: number
+        type: number
+        description: Community district number within its borough.
+      - name: name
+        sql: name
+        type: string
+        description: Neighborhoods in the district.

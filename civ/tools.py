@@ -1,0 +1,182 @@
+"""The agent's tools. Each returns JSON-serializable data plus what the UI needs to cite it."""
+from typing import List, Optional
+
+import psycopg
+
+from . import config, cube
+from .embed import embed_query, to_pgvector
+
+MAX_ROWS = 200
+
+# Source table -> sync dataset, for the data-as-of date shown with every number.
+TABLE_DATASETS = {
+    "src_311_heat": "311_heat",
+    "src_hpd_violations": "hpd_violations",
+    "src_pluto": "pluto",
+    "src_census_tract_pop": "census_acs5",  # also census_dec2020; both share one table
+    "src_tract_cdta": "tract_cdta",
+}
+
+TOOL_SCHEMAS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "query_metrics",
+            "description": (
+                "Query verified metrics from the semantic layer (311 heat complaints, HPD violations, "
+                "by Queens community district and time). Use this for every number you report. "
+                "To compare districts, use the district_comparison view with dimension "
+                "district_comparison.name. Prefer rates over raw counts when comparing districts of "
+                "different size: e.g. district_comparison.heat_complaints_per_1k_units, "
+                "hpd_heat_violations_per_1k_units, heat_complaints_per_1k_residents, "
+                "hpd_heat_violations_per_1k_residents, and heat_complaints_not_inspected_pct "
+                "(share of complaints closed without an inspection). Raw counts are also there, e.g. "
+                "district_comparison.heat_complaints_count. This view allows no date filters. For one agency over "
+                "time, query its cube directly, e.g. heat_complaints.count with time dimension "
+                "heat_complaints.created_date. Call list_metrics if unsure which members exist."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "measures": {"type": "array", "items": {"type": "string"}},
+                    "dimensions": {"type": "array", "items": {"type": "string"}},
+                    "time_dimension": {
+                        "type": "object",
+                        "description": "Optional time filter/grouping on one time dimension.",
+                        "properties": {
+                            "dimension": {"type": "string", "description": "e.g. heat_complaints.created_date"},
+                            "date_range": {"type": "array", "items": {"type": "string"},
+                                           "description": "[start, end] as YYYY-MM-DD"},
+                            "granularity": {"type": "string", "enum": ["month", "quarter", "year"]},
+                        },
+                        "required": ["dimension"],
+                    },
+                    "filters": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "member": {"type": "string"},
+                                "operator": {"type": "string", "enum": ["equals", "notEquals", "gt", "lt", "contains"]},
+                                "values": {"type": "array", "items": {"type": "string"}},
+                            },
+                            "required": ["member", "operator", "values"],
+                        },
+                    },
+                },
+                "required": ["measures"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_metrics",
+            "description": "List every metric and dimension in the semantic layer with its definition.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_documents",
+            "description": (
+                "Semantic search over public documents: Council hearings and testimony, agency reports, "
+                "press releases, local news, community board statements. Returns passages with ids. "
+                "kind='source' is the original public document; kind='summary' is a curated corpus "
+                "summary of it. Prefer citing sources when both say the same thing."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "k": {"type": "integer", "minimum": 1, "maximum": 10, "default": 6},
+                },
+                "required": ["query"],
+            },
+        },
+    },
+]
+
+
+def list_metrics() -> dict:
+    return {"members": cube.meta()}
+
+
+def build_cube_query(measures: List[str], dimensions: Optional[List[str]] = None,
+                     time_dimension: Optional[dict] = None,
+                     filters: Optional[List[dict]] = None) -> dict:
+    """Validate member names and translate tool input to a Cube query."""
+    known = cube.meta()
+    names = list(measures) + list(dimensions or []) + [f["member"] for f in filters or []]
+    if time_dimension:
+        names.append(time_dimension["dimension"])
+    unknown = [n for n in names if n not in known]
+    if unknown:
+        raise ValueError(f"Unknown members {unknown}. Call list_metrics to see valid names.")
+
+    q = {"measures": measures, "dimensions": dimensions or [], "limit": MAX_ROWS}
+    if filters:
+        q["filters"] = filters
+    if time_dimension:
+        td = {"dimension": time_dimension["dimension"]}
+        if time_dimension.get("date_range"):
+            td["dateRange"] = time_dimension["date_range"]
+        if time_dimension.get("granularity"):
+            td["granularity"] = time_dimension["granularity"]
+        q["timeDimensions"] = [td]
+    return q
+
+
+def datasets_for_sql(generated_sql: str) -> List[str]:
+    """Sync datasets whose tables appear in Cube's generated SQL. Reading the SQL
+    (rather than member names) stays correct for views and derived measures."""
+    import re
+    tables = set(re.findall(r"public\.(src_[a-z0-9_]+)", generated_sql))
+    datasets = {TABLE_DATASETS[t] for t in tables if t in TABLE_DATASETS}
+    if "2020/dec/pl:" in generated_sql:  # the census table holds both sources
+        datasets.add("census_dec2020")
+        if "acs/acs5" not in generated_sql:
+            datasets.discard("census_acs5")
+    return sorted(datasets)
+
+
+def data_as_of(conn: psycopg.Connection, datasets: List[str]) -> dict:
+    rows = conn.execute("SELECT dataset, last_synced_at FROM sync_state WHERE dataset = ANY(%s)",
+                        (datasets,)).fetchall()
+    return {d: ts.isoformat() if ts else None for d, ts in rows}
+
+
+def query_metrics(conn: psycopg.Connection, **args) -> dict:
+    q = build_cube_query(**args)
+    result = cube.load(q)
+    members = q["measures"] + q["dimensions"] + [t["dimension"] for t in q.get("timeDimensions", [])]
+    defs = cube.meta()
+    return {
+        "rows": result["data"],
+        "query": q,
+        "definitions": {m: defs[m]["description"] for m in members},
+        "data_as_of": data_as_of(conn, datasets_for_sql(cube.sql(q))),
+        "truncated": len(result["data"]) >= MAX_ROWS,
+    }
+
+
+def search_documents(conn: psycopg.Connection, query: str, k: int = 6) -> dict:
+    vec = to_pgvector(embed_query(query))
+    rows = conn.execute("""
+        SELECT c.id, d.slug, d.kind, d.title, d.agency, d.doc_type, d.published_date, d.url,
+               c.page_no, c.char_start, c.char_end, c.text,
+               1 - (c.embedding <=> %s::vector) AS score
+        FROM chunks c JOIN documents d ON d.id = c.document_id
+        ORDER BY c.embedding <=> %s::vector
+        LIMIT %s
+    """, (vec, vec, min(int(k), 10))).fetchall()
+    cols = ["chunk_id", "slug", "kind", "title", "agency", "doc_type", "published_date", "url",
+            "page_no", "char_start", "char_end", "text", "score"]
+    passages = []
+    for r in rows:
+        p = dict(zip(cols, r))
+        p["published_date"] = p["published_date"].isoformat() if p["published_date"] else None
+        p["score"] = round(float(p["score"]), 3)
+        passages.append(p)
+    return {"passages": passages}

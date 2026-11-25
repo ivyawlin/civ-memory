@@ -1,0 +1,29 @@
+[project]
+name = "civ-memory"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = [
+    "pandas>=2.2",
+    "numpy>=1.26",
+    "requests>=2.31",
+    "psycopg[binary]>=3.2",
+    "python-dotenv>=1.0",
+    "fastapi>=0.115",
+    "uvicorn>=0.32",
+    "openai>=1.50",
+    "fastembed>=0.4",
+    "pymupdf>=1.24",
+    "pyjwt>=2.9",
+    "openpyxl>=3.1",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "jupyter>=1.0",
+    "pyyaml>=6.0.4",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

@@ -1,63 +1,12 @@
 
 -- ============================================================
--- Civ Memory - PostgreSQL Database Setup
+-- Civ Memory - Example queries (schema lives in db/schema.sql)
 -- Team 718 | Queens NYC Data Integration
 -- ============================================================
 
--- Before running:
--- 1. Create a PostgreSQL database named civ_memory.
--- 2. Connect to that database in pgAdmin.
--- 3. Run the CREATE TABLE statements below.
-
-
--- ============================================================
--- 1. CREATE TABLES
--- ============================================================
-
-CREATE TABLE IF NOT EXISTS properties (
-    bbl VARCHAR(10) PRIMARY KEY,
-    address TEXT,
-    borough TEXT,
-    land_use TEXT,
-    year_built NUMERIC,
-    residential_units INTEGER,
-    number_of_floors NUMERIC
-);
-
-CREATE TABLE IF NOT EXISTS events (
-    id BIGSERIAL PRIMARY KEY,
-    bbl VARCHAR(10) REFERENCES properties(bbl),
-    event_date TIMESTAMP,
-    source TEXT,
-    event_type TEXT,
-    description TEXT,
-    record_id TEXT,
-    status TEXT,
-    expiration_date TIMESTAMP
-);
-
-
--- ============================================================
--- 2. IMPORT DATA
--- ============================================================
-
--- Import the following CSV files using pgAdmin:
---
--- 1. civ_memory_properties_sql.csv -> properties
--- 2. civ_memory_events_sql.csv     -> events
---
--- Settings:
--- Format: CSV
--- Header: Yes
--- Encoding: UTF8
--- Delimiter: ,
---
--- IMPORTANT:
--- Import properties BEFORE events because events.bbl
--- references properties.bbl.
---
--- Do not import the auto-generated events.id column.
--- Map CSV columns to the corresponding database columns.
+-- Load order: db/schema.sql, then import data/civ_memory_properties_sql.csv
+-- into properties, then data/civ_memory_events_sql.csv into events
+-- (skip the events.id column).
 
 
 -- ============================================================

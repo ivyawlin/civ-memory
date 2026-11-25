@@ -1,0 +1,139 @@
+views:
+  - name: district_comparison
+    description: >
+      311 heat complaints and HPD violations side by side by community district, with
+      housing-unit and population denominators for rates. A multi-fact view: Cube
+      aggregates each source in its own subquery and joins the results on community
+      district, so no source's counts fan out.
+      Limitation: only shared dimensions (community district) can be used to group or
+      filter; fact-specific filters such as a 311 date range are not allowed here, so every
+      count and rate covers the full synced window (2023-11-19 to the last sync, ~3 years).
+      Query heat_complaints or hpd_violations directly for date-filtered counts.
+
+    cubes:
+      - join_path: heat_complaints
+        prefix: true
+        includes:
+          - count
+          - buildings
+          - no_heat_count
+          - entire_building_count
+          - inspected_count
+          - no_access_count
+          - closed_without_inspection_count
+          - unclear_count
+          - decided_count
+          - not_inspected_pct
+
+      - join_path: hpd_violations
+        prefix: true
+        includes:
+          - count
+          - open_count
+          - class_c_count
+          - heat_count
+          - buildings
+
+      - join_path: pluto_lots
+        prefix: true
+        includes:
+          - residential_units
+
+      - join_path: census_tracts
+        prefix: true
+        includes:
+          - population
+          - population_moe
+
+      - join_path: census_tracts_2020
+        prefix: true
+        includes:
+          - population
+
+      - join_path: community_districts
+        includes:
+          - cd
+          - number
+          - name
+
+    measures:
+      # Agents read these descriptions verbatim with every result: caveats marked
+      # CAVEAT and instructions marked AGENT must be relayed to the user.
+
+      # ---- Per housing unit (PLUTO residential units, latest release) ----
+      - name: heat_complaints_per_1k_units
+        type: number
+        multi_stage: true
+        sql: "{CUBE.heat_complaints_count} * 1000.0 / NULLIF({CUBE.pluto_lots_residential_units}, 0)"
+        description: >
+          311 HEAT/HOT WATER requests per 1,000 residential units (PLUTO unitsres).
+          CAVEAT TO STATE WHENEVER REPORTED: a total over the full synced window (~3 years,
+          2023-11-19 to the last sync), not a yearly rate; divide by ~3 for a rough annual figure.
+      - name: hpd_heat_violations_per_1k_units
+        type: number
+        multi_stage: true
+        sql: "{CUBE.hpd_violations_heat_count} * 1000.0 / NULLIF({CUBE.pluto_lots_residential_units}, 0)"
+        description: >
+          HPD heat or hot-water violations (HMC 27-2029 / 27-2031) per 1,000 residential units
+          (PLUTO unitsres). CAVEAT TO STATE WHENEVER REPORTED: a total over the full synced
+          window (~3 years), not a yearly rate.
+
+      # ---- Per capita, default: ACS 5-year estimates (with 90% margins of error) ----
+      - name: heat_complaints_per_1k_residents
+        type: number
+        multi_stage: true
+        sql: "{CUBE.heat_complaints_count} * 1000.0 / NULLIF({CUBE.census_tracts_population}, 0)"
+        description: >
+          311 HEAT/HOT WATER requests per 1,000 residents, using ACS 5-year population estimates
+          summed from tracts to the community district equivalent. AGENT: always report as
+          estimate ± heat_complaints_per_1k_residents_moe (90% confidence), state it is a ~3-year
+          total and not a yearly rate, and at the end ask the user whether they would rather use
+          the 2020 Census count instead (exact but older; heat_complaints_per_1k_residents_2020)
+          or see both.
+      - name: heat_complaints_per_1k_residents_moe
+        type: number
+        multi_stage: true
+        sql: >
+          {CUBE.heat_complaints_count} * 1000.0 * {CUBE.census_tracts_population_moe}
+          / NULLIF(power({CUBE.census_tracts_population}, 2), 0)
+        description: >
+          90% margin of error of heat_complaints_per_1k_residents, from the population estimate's
+          margin of error (complaint counts treated as exact): rate × population_moe / population.
+      - name: hpd_heat_violations_per_1k_residents
+        type: number
+        multi_stage: true
+        sql: "{CUBE.hpd_violations_heat_count} * 1000.0 / NULLIF({CUBE.census_tracts_population}, 0)"
+        description: >
+          HPD heat or hot-water violations per 1,000 residents, using ACS 5-year population
+          estimates. AGENT: always report as estimate ± hpd_heat_violations_per_1k_residents_moe
+          (90% confidence), state it is a ~3-year total and not a yearly rate, and at the end ask
+          the user whether they would rather use the 2020 Census count instead
+          (hpd_heat_violations_per_1k_residents_2020) or see both.
+      - name: hpd_heat_violations_per_1k_residents_moe
+        type: number
+        multi_stage: true
+        sql: >
+          {CUBE.hpd_violations_heat_count} * 1000.0 * {CUBE.census_tracts_population_moe}
+          / NULLIF(power({CUBE.census_tracts_population}, 2), 0)
+        description: >
+          90% margin of error of hpd_heat_violations_per_1k_residents (violation counts treated
+          as exact): rate × population_moe / population.
+
+      # ---- Per capita, alternative: 2020 Decennial Census count ----
+      - name: heat_complaints_per_1k_residents_2020
+        type: number
+        multi_stage: true
+        sql: "{CUBE.heat_complaints_count} * 1000.0 / NULLIF({CUBE.census_tracts_2020_population}, 0)"
+        description: >
+          311 HEAT/HOT WATER requests per 1,000 residents counted in the 2020 Decennial Census.
+          No margin of error, but the population is from 2020 while complaints span 2023-2026.
+          CAVEAT TO STATE WHENEVER REPORTED: a ~3-year total, not a yearly rate; population
+          assumed roughly unchanged since 2020.
+      - name: hpd_heat_violations_per_1k_residents_2020
+        type: number
+        multi_stage: true
+        sql: "{CUBE.hpd_violations_heat_count} * 1000.0 / NULLIF({CUBE.census_tracts_2020_population}, 0)"
+        description: >
+          HPD heat or hot-water violations per 1,000 residents counted in the 2020 Decennial
+          Census. CAVEAT TO STATE WHENEVER REPORTED: a ~3-year total, not a yearly rate;
+          population assumed roughly unchanged since 2020.

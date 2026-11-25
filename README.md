@@ -1,165 +1,111 @@
-# Civ Memory — NYC Data Integration
+# Civ Memory
 
 **Cornell Tech Product Studio | Team 718**
 
-## 1. Project Overview
+Civ Memory answers questions that cross NYC agency boundaries, such as housing (HPD), 311, and City Council documents, and cites a source for every claim. Each number carries its metric definition and a data-as-of date. Each passage links to the page of the document it came from.
 
-This project builds an initial data pipeline and PostgreSQL database for Civ Memory, connecting public records from multiple NYC government agencies.
+The prototype covers **Queens, last ~3 years**, and runs on real public data.
 
-The goal is to demonstrate how government information that currently exists in separate systems can be integrated and queried to create a connected, traceable history of a property.
+> Example: *"How do heat complaints by community district compare with HPD heat violations, and what do the documents say about it?"*
 
-The initial prototype focuses on **Queens, New York City**.
+## How it works
 
-## 2. Data Sources
-
-The pipeline integrates data from five NYC Open Data sources:
-
-| Source | Description |
-|---|---|
-| HPD | Housing violations |
-| DOB | Sidewalk shed permits |
-| NYC 311 | Service requests and complaints |
-| OATH / DSNY | Sanitation summonses |
-| PLUTO | Property and land-use information |
-
-Records are standardized and linked using **BBL (Borough, Block, and Lot)**, a NYC property parcel identifier.
-
-**Data Access**
-
-The raw datasets and processed CSV files are available in our shared Google Drive folder:
-
-[Civ Memory-Data](https://drive.google.com/drive/folders/1PhgscguN5p2VIpll-KNrQ-BydTysfAdI?usp=drive_link)
-
-- `raw_data/` — Original datasets from five NYC Open Data sources.
-- `processed_data/` — Cleaned and integrated CSV files ready for PostgreSQL import.
-
-The data processing code and database setup instructions are available in this repository.
-
-## 3. Data Processing
-
-The data pipeline uses Python and pandas to:
-
-1. Collect and import government datasets.
-2. Clean and standardize relevant fields.
-3. Match records using BBL.
-4. Combine historical events from different agencies.
-5. Export cleaned datasets for PostgreSQL.
-
-The pipeline is implemented in `01_data_collection.ipynb`.
-
-## 4. Database Structure
-
-The PostgreSQL database is named `civ_memory` and contains two main tables.
-
-**properties**
-
-- 324,483 property records
-- BBL, address, borough, land use, year built, residential units, and number of floors
-
-**events**
-
-- 814,079 historical event records
-- BBL, event date, source agency, event type, description, record ID, status, and expiration date
-
-The tables are linked using BBL.
-
-## 5. Files
-
-| File | Description |
-|---|---|
-| `01_data_collection.ipynb` | Python data processing notebook |
-| `civ_memory_properties_sql.csv` | Cleaned property data |
-| `civ_memory_events_sql.csv` | Cleaned cross-agency event data |
-| `database_setup.sql` | PostgreSQL table creation and example SQL queries |
-
-## 6. Database Setup
-
-1. Install PostgreSQL and pgAdmin.
-2. Create a database named `civ_memory`.
-3. Open the database in pgAdmin Query Tool.
-4. Run the table creation statements in `database_setup.sql`.
-5. Import `civ_memory_properties_sql.csv` into the `properties` table.
-6. Import `civ_memory_events_sql.csv` into the `events` table.
-
-For both CSV imports, select CSV format, UTF-8 encoding, comma delimiter, and enable the header option.
-
-Import the properties table first because the events table references it. Exclude the automatically generated `id` column when importing events.
-
-## 7. Example Query
-
-Retrieve the historical events associated with one property:
-
-```sql
-SELECT
-    p.bbl,
-    p.address,
-    e.event_date,
-    e.source,
-    e.event_type,
-    e.description,
-    e.status
-FROM events e
-JOIN properties p ON e.bbl = p.bbl
-WHERE e.bbl = '4000067501'
-ORDER BY e.event_date ASC;
+```
+NYC Open Data ── civ/sync.py ──▶ Postgres src_* tables ◀── Cube semantic layer (cube/model/*.yml)
+Census API ───── civ/census.py ─┘                                     ▲
+                                                                      │ metric queries
+corpus .docx ── Gotenberg ──▶ PDFs ── civ/ingest.py ──▶ chunks + pgvector ◀── search
+                                                                      │
+                                     web/index.html ◀── civ/api.py ◀── civ/agent.py (tool-calling LLM)
 ```
 
-This example returns records associated with 1-55 Borden Avenue, Queens, including HPD housing violations, 311 heat complaints, and an OATH sanitation summons.
+- **Source tables (`src_*`)** keep each dataset's records exactly as the agency publishes them. They stand in for the tables in a customer's own database ([ADR 0003](docs/adr/0003-transformations-live-in-cube.md)).
+- **Cube** defines every metric and does all cleaning and joining, e.g. normalizing community district and BBL formats across agencies. The agent picks metrics by name, and Cube writes the SQL. The agent never writes SQL itself. Cross-agency comparisons go through the `district_comparison` view ([ADR 0004](docs/adr/0004-cross-source-metrics-via-multi-fact-view.md)).
+- **Documents** are PDFs, split into chunks that record character offsets into each page, so the UI can highlight the cited passage ([ADR 0002](docs/adr/0002-pdf-only-documents.md)). Embeddings are local (`BAAI/bge-small-en-v1.5`, 384 dimensions), so no embedding API key is needed.
+- **The agent** (`civ/agent.py`) calls a model through OpenRouter with three tools: `query_metrics`, `list_metrics`, and `search_documents`. Every model call and tool call is logged with its cost ([ADR 0008](docs/adr/0008-openrouter-with-claude-equivalent-costing.md)).
+- **Conversations** are saved in Postgres and listed in the UI's sidebar ([ADR 0011](docs/adr/0011-conversations-persisted-server-side.md)). There is no login yet, so everyone with access sees every conversation.
 
-## 8. Current Status and Limitations
+## Data
 
-**Completed:**
+| Source | Dataset | Table | Status |
+|---|---|---|---|
+| 311 heat / hot water complaints | `erm2-nwe9` | `src_311_heat` | synced |
+| HPD housing violations | `wvxf-dwi5` | `src_hpd_violations` | synced |
+| PLUTO tax lots | `64uk-42ks` | `src_pluto` | synced |
+| Census tract population (ACS 5-year, 2020) | Census API | `src_census_tract_pop` | synced |
+| Tract → community district lookup | NYC Planning | `src_tract_cdta` | synced |
+| DOB sidewalk sheds, OATH/DSNY summonses | — | — | not yet |
+| Document corpus (96 curated summaries + original sources) | local, not in git | `documents`, `chunks` | ingested |
 
-- Multi-agency data collection and cleaning
-- BBL-based integration
-- PostgreSQL database setup
-- Cross-agency SQL queries
+Records from different agencies are linked by **community district** (for comparisons) and **BBL**, the borough-block-lot parcel ID (for building lookups).
 
-**Completed:**
+## Setup
 
-- pgvector document retrieval with 177 embedded Queens-corpus chunks
-- OpenAI embedding generation using `text-embedding-3-small` (1536 dimensions)
-- FastAPI semantic-search endpoint backed by Neon
-
-**Not yet implemented:**
-
-- AI-generated answers based on retrieved evidence
-- Frontend dashboard
-- Automated daily data updates
-
-The current integration establishes property-level associations between records. It does not establish causal relationships between events or identify all records concerning the same underlying issue.
-
-## 9. Proposed Next Steps
-
-1. Validate data quality and BBL matching coverage.
-2. Add property-level event-history endpoints.
-3. Add evidence-grounded AI summaries with source citations.
-4. Develop a simple timeline interface.
-5. Add automated daily data updates.
-
-## 10. Run the document search API
-
-Install the backend dependencies:
+Requires [uv](https://docs.astral.sh/uv/) and Docker. Always run Python through `uv run`.
 
 ```bash
-python -m pip install -r requirements.txt
+uv sync                      # install dependencies
+cp .env.example .env         # then fill in keys (see below)
+docker compose up -d         # Cube (4000), Gotenberg (3001), local Postgres for tests (5433)
 ```
 
-Start the local server from the project root:
+The shared database is **Neon** (project `civ-memory`, branch `production`), and it's already loaded with the synced data and the documents. To use it, sign in with `neon login` and run `neon connection-string --project-id soft-hat-51863543 --branch production`. Put the result in `DATABASE_URL`, and copy its parts into `CUBE_DB_*` (see `.env.example`). Without these settings, both the app and Cube use the local Docker Postgres. A local database starts empty, so you'd run **Load data** below yourself.
+
+Key settings in `.env`:
+
+| Variable | Used for |
+|---|---|
+| `DATABASE_URL` | The app database: the shared Neon database, or local Docker Postgres |
+| `CUBE_DB_*` | Cube's database. Must match `DATABASE_URL`; `CUBE_DB_SSL=true` for Neon |
+| `TEST_DATABASE_URL` | Tests only. Must be a local database; the suite refuses to run otherwise |
+| `OPENROUTER_API_KEY`, `CIV_MODEL` | The agent's model. `CIV_MODEL` has no default, so nothing spends money unless you choose a model |
+| `SOCRATA_APP_TOKEN` | Optional; avoids NYC Open Data rate limits |
+| `CENSUS_API_KEY` | Population, for per-capita rates |
+
+The schema is in `db/init/001_core.sql`. Docker applies it automatically when its volume is empty. Apply it by hand to any other database. Schema migrations are tracked in issue #6.
+
+## Load data
 
 ```bash
-python -m uvicorn app.main:app --reload
+uv run python -m civ.sync              # 311, HPD, PLUTO, tract lookup; first run backfills ~3 years (slow)
+uv run python -m civ.census            # Census population
+uv run python -m civ.ingest convert    # corpus .docx → PDF
+uv run python -m civ.ingest fetch-sources
+uv run python -m civ.ingest load       # PDFs → chunks + embeddings
 ```
 
-The interactive API documentation is available at `http://127.0.0.1:8000/docs`.
+The document corpus isn't in git. Put `Civ Memory – Queens Corpus (Nov 2026)/` in the repo root, or set `CIV_CORPUS_DIR`. On Neon, search and citations work without it. Opening a cited PDF still reads `corpus_pdf/` from your own disk, so run `civ.ingest convert` and `fetch-sources` locally if you want those links to work.
 
-`GET /health` confirms the API can connect to Neon. `POST /search` accepts a
-question and returns the most similar document chunks, their source URLs, and
-similarity scores. It uses `OPENAI_API_KEY` only to embed the incoming question;
-it never writes to `document_chunks`.
+Neon's free plan has 1 GB of storage and 100 compute-hours a month, and its compute sleeps after 5 idle minutes. Don't point anything that polls continuously at it, such as a health check or a CI job.
 
-`GET /properties/{bbl}` returns property details for a BBL. `GET
-/properties/{bbl}/events` returns the cross-agency event history for that BBL.
-Both property endpoints are read-only and use Neon only.
+## Run
 
-The long-term goal is to support connected, traceable issue histories across government agencies.
+```bash
+uv run uvicorn civ.api:app --reload --port 8000    # UI and API at http://localhost:8000
+```
+
+The Cube playground at http://localhost:4000 lets you browse every metric and the SQL Cube generates for it.
+
+## Test
+
+```bash
+uv run pytest
+```
+
+Database tests use `TEST_DATABASE_URL` and skip if it's unset. CI (`.github/workflows/tests.yml`) runs the whole suite against a fresh pgvector container, with no API keys.
+
+## Repository layout
+
+| Path | Contents |
+|---|---|
+| `civ/` | Sync, ingest, agent, API |
+| `cube/model/` | Metric definitions. Descriptions are shown to the agent as trusted instructions ([ADR 0005](docs/adr/0005-metric-descriptions-are-agent-instructions.md)) |
+| `db/init/` | Schema |
+| `web/` | Single-page UI |
+| `tests/` | `test_cube_sql.py` runs the SQL from the Cube YAML against Postgres |
+| `docs/adr/` | Architecture decisions and why they were made |
+| `CLAUDE.md` | Detailed working notes for the codebase |
+
+## Legacy
+
+The first prototype combined five agencies' CSV exports into a flat `properties` + `events` table keyed by BBL. It still lives in `pipeline/` (`uv run python -m pipeline.build`), `db/schema.sql`, `db/examples.sql`, and `notebook/01_data_collection.ipynb`. The raw and processed CSVs are in the team's [Google Drive folder](https://drive.google.com/drive/folders/1PhgscguN5p2VIpll-KNrQ-BydTysfAdI?usp=drive_link). Per-dataset `src_*` tables replace this design. Don't build new features on it.

@@ -1,0 +1,88 @@
+cubes:
+  # Two population sources, same shape. census_tracts (ACS 5-year) is the default;
+  # census_tracts_2020 (Decennial count) is the alternative. See civ/census.py.
+  - name: census_tracts
+    sql: >
+      SELECT p.geoid, p.population, p.moe, e.cdta_code
+      FROM public.src_census_tract_pop p
+      LEFT JOIN public.src_tract_cdta e ON e.geoid = p.geoid
+      WHERE p.source LIKE '%/acs/acs5:B01003_001E'
+    description: >
+      Resident population from the American Community Survey 5-year estimates (B01003_001E),
+      by 2020 census tract, summed to the community district equivalent (CDTA) via NYC
+      Planning's tract equivalency. A survey estimate: always report it with its margin of
+      error (population_moe, 90% confidence). CDTAs approximate community districts:
+      0.59% of Queens residential units fall in a tract assigned to a different district
+      (CD 8 is the worst at 2.45%).
+
+    joins:
+      - name: community_districts
+        relationship: many_to_one
+        sql: "{census_tracts.community_district} = {community_districts.cd}"
+
+    measures:
+      - name: population
+        type: sum
+        sql: population
+        description: ACS 5-year estimated residents in the district (sum of tract estimates).
+      - name: population_moe
+        type: number
+        # Census Bureau approximation for the MOE of a sum: sqrt of the sum of squared MOEs.
+        sql: "sqrt(sum(power({CUBE}.moe, 2)))"
+        description: >
+          90% margin of error of the ACS population estimate, approximated as the square root
+          of the sum of squared tract MOEs (Census Bureau method for aggregated estimates).
+
+    dimensions:
+      - name: geoid
+        sql: geoid
+        type: string
+        primary_key: true
+      - name: community_district
+        # CDTA code 'QN01' -> 401 (borough letters -> digit). Joint Interest Areas
+        # ('QN80'-'QN84') become 480-484 and drop out of the join to community_districts.
+        sql: >
+          (CASE substring({CUBE}.cdta_code from 1 for 2)
+             WHEN 'MN' THEN 100 WHEN 'BX' THEN 200 WHEN 'BK' THEN 300
+             WHEN 'QN' THEN 400 WHEN 'SI' THEN 500 END)
+          + CASE WHEN substring({CUBE}.cdta_code from 3) ~ '^[0-9][0-9]$'
+                 THEN substring({CUBE}.cdta_code from 3)::int END
+        type: number
+        description: PLUTO-style community district code derived from the tract's CDTA.
+
+  - name: census_tracts_2020
+    sql: >
+      SELECT p.geoid, p.population, e.cdta_code
+      FROM public.src_census_tract_pop p
+      LEFT JOIN public.src_tract_cdta e ON e.geoid = p.geoid
+      WHERE p.source = '2020/dec/pl:P1_001N'
+    description: >
+      Resident population counted in the 2020 Decennial Census (P1_001N), by tract, summed to
+      the community district equivalent (CDTA). An actual count with no margin of error, but
+      from 2020; same CDTA approximation as census_tracts.
+
+    joins:
+      - name: community_districts
+        relationship: many_to_one
+        sql: "{census_tracts_2020.community_district} = {community_districts.cd}"
+
+    measures:
+      - name: population
+        type: sum
+        sql: population
+        description: Residents counted in the 2020 Decennial Census (sum of tract counts).
+
+    dimensions:
+      - name: geoid
+        sql: geoid
+        type: string
+        primary_key: true
+      - name: community_district
+        sql: >
+          (CASE substring({CUBE}.cdta_code from 1 for 2)
+             WHEN 'MN' THEN 100 WHEN 'BX' THEN 200 WHEN 'BK' THEN 300
+             WHEN 'QN' THEN 400 WHEN 'SI' THEN 500 END)
+          + CASE WHEN substring({CUBE}.cdta_code from 3) ~ '^[0-9][0-9]$'
+                 THEN substring({CUBE}.cdta_code from 3)::int END
+        type: number
+        description: PLUTO-style community district code derived from the tract's CDTA.

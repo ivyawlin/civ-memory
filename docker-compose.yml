@@ -1,0 +1,47 @@
+services:
+  postgres:
+    image: pgvector/pgvector:0.8.5-pg17
+    environment:
+      POSTGRES_DB: civ_memory
+      POSTGRES_USER: civ
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-civ}
+    ports:
+      - "5433:5432" # 5433 to avoid clashing with a local Postgres
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/init:/docker-entrypoint-initdb.d:ro # runs only on first start (empty volume)
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U civ -d civ_memory"]
+      interval: 2s
+      retries: 30
+
+  cube:
+    image: cubejs/cube:v1.7.50 # v1.7+ runs multi-fact views (Tesseract planner) by default
+    ports:
+      - "4000:4000"
+    environment:
+      # Defaults to the local postgres service. Set CUBE_DB_* in .env to point Cube at Neon
+      # (CUBE_DB_SSL=true); keep them matching DATABASE_URL so Cube and the app see the same data.
+      CUBEJS_DB_TYPE: postgres
+      CUBEJS_DB_HOST: ${CUBE_DB_HOST:-postgres}
+      CUBEJS_DB_PORT: ${CUBE_DB_PORT:-5432}
+      CUBEJS_DB_NAME: ${CUBE_DB_NAME:-civ_memory}
+      CUBEJS_DB_USER: ${CUBE_DB_USER:-civ}
+      CUBEJS_DB_PASS: ${CUBE_DB_PASS:-${POSTGRES_PASSWORD:-civ}}
+      CUBEJS_DB_SSL: ${CUBE_DB_SSL:-false}
+      CUBEJS_API_SECRET: ${CUBEJS_API_SECRET:-dev-only-secret-change-me-0123456789abcdef}
+      CUBEJS_DEV_MODE: "true"
+    volumes:
+      - ./cube:/cube/conf
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # Document conversion (LibreOffice). Used once to turn the .docx corpus into PDFs.
+  gotenberg:
+    image: gotenberg/gotenberg:8.17.3
+    ports:
+      - "3001:3000"
+
+volumes:
+  pgdata:

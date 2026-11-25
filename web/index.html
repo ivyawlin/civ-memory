@@ -1,0 +1,476 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Civ Memory</title>
+<style>
+  :root {
+    --bg: #f7f7f5; --panel: #ffffff; --side: #efeeea; --ink: #1d1d1b; --muted: #6b6b66; --line: #e3e2dd;
+    --hover: #e6e5e0; --bubble: #e9e8e3;
+    --accent: #1f5f8b; --accent-soft: #e6eff6; --doc: #7a4b0f; --doc-soft: #f7ecdc; --mark: #ffe58a;
+    --error: #b3261e;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #1a1a19; --panel: #222220; --side: #141413; --ink: #ecebe6; --muted: #9a9993; --line: #33322f;
+      --hover: #2a2a28; --bubble: #2c2c2a;
+      --accent: #7fb5dc; --accent-soft: #1d2f3d; --doc: #e0b77a; --doc-soft: #3a2d1b; --mark: #6b5a12;
+      --error: #f2948c;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; height: 100dvh; }
+  body { margin: 0; background: var(--bg); color: var(--ink); overflow: hidden;
+         font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  button { font: inherit; color: inherit; cursor: pointer; border: 0; background: none; }
+  button:disabled { opacity: .45; cursor: default; }
+  a { color: var(--accent); }
+
+  /* ---- layout: sidebar | chat | source drawer ---- */
+  .app { display: grid; grid-template-columns: 260px minmax(0, 1fr) auto; grid-template-rows: minmax(0, 1fr);
+         height: 100%; }
+  .app.no-side { grid-template-columns: 0 minmax(0, 1fr) auto; }
+
+  aside.side { background: var(--side); border-right: 1px solid var(--line); display: flex; flex-direction: column;
+               min-width: 0; overflow: hidden; }
+  .brand { padding: 14px 14px 4px; font-weight: 650; display: flex; justify-content: space-between; align-items: center; }
+  .brand small { display: block; font-weight: 400; color: var(--muted); font-size: 12px; }
+  .new-chat { margin: 10px 10px 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px;
+              background: var(--panel); text-align: left; display: flex; gap: 8px; align-items: center; }
+  .new-chat:hover { background: var(--hover); }
+  .convos { flex: 1; overflow-y: auto; padding: 6px; }
+  .convos .label { font-size: 12px; color: var(--muted); padding: 8px 8px 4px; }
+  .convo { display: flex; align-items: center; border-radius: 6px; }
+  .convo:hover, .convo.active { background: var(--hover); }
+  .convo > .open { flex: 1; min-width: 0; text-align: left; padding: 7px 8px; white-space: nowrap;
+                   overflow: hidden; text-overflow: ellipsis; font-size: 14px; }
+  .convo .act { opacity: 0; padding: 4px 6px; color: var(--muted); font-size: 13px; border-radius: 4px; }
+  .convo:hover .act, .convo.active .act, .convo .act:focus-visible { opacity: 1; }
+  .convo .act:hover { color: var(--ink); background: var(--bg); }
+  .convo input { flex: 1; min-width: 0; font: inherit; font-size: 14px; padding: 5px 7px; margin: 2px;
+                 border: 1px solid var(--accent); border-radius: 5px; background: var(--panel); color: var(--ink); }
+  .side-foot { padding: 10px 14px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--line); }
+
+  /* min-height: 0 lets the thread shrink and scroll; otherwise it grows and pushes the composer off-screen */
+  main.chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; overflow: hidden; }
+  .topbar { display: flex; align-items: center; gap: 8px; padding: 10px 14px; min-height: 48px; }
+  .topbar .title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .icon-btn { padding: 6px 8px; border-radius: 6px; color: var(--muted); }
+  .icon-btn:hover { background: var(--hover); color: var(--ink); }
+
+  #thread { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+  .topbar, .composer-wrap { flex: none; }
+  .col { max-width: 780px; margin: 0 auto; padding: 0 20px; }
+  .msgs { padding: 8px 0 24px; }
+  .msg { margin: 18px 0; }
+  .msg.user { display: flex; justify-content: flex-end; }
+  .msg.user .bubble { background: var(--bubble); padding: 9px 14px; border-radius: 18px; max-width: 80%;
+                      white-space: pre-wrap; overflow-wrap: anywhere; }
+  .msg.assistant .meta-line { margin-top: 6px; }
+  .meta, .meta-line { color: var(--muted); font-size: 12.5px; }
+  .meta-line details { display: inline; }
+  .meta-line summary { display: inline; cursor: pointer; text-decoration: underline dotted; }
+  .meta-line .trace { margin-top: 4px; font: 12px ui-monospace, SFMono-Regular, Menlo, monospace;
+                      overflow-wrap: anywhere; }
+  .error { color: var(--error); }
+  .thinking::after { content: "…"; display: inline-block; width: 1.2em; animation: dots 1.2s steps(4) infinite;
+                     overflow: hidden; vertical-align: bottom; }
+  @keyframes dots { from { width: 0 } to { width: 1.2em } }
+
+  .empty { min-height: 100%; display: flex; flex-direction: column; justify-content: center; padding: 40px 0; }
+  .empty h2 { font-size: 24px; font-weight: 600; margin: 0 0 6px; }
+  .empty p { color: var(--muted); margin: 0 0 18px; }
+  .suggest { display: grid; gap: 8px; }
+  .suggest button { text-align: left; padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px;
+                    background: var(--panel); }
+  .suggest button:hover { background: var(--hover); }
+
+  /* ---- composer, pinned below the conversation ---- */
+  .composer-wrap { padding: 8px 0 14px; }
+  .composer { display: flex; align-items: flex-end; gap: 8px; background: var(--panel); border: 1px solid var(--line);
+              border-radius: 22px; padding: 8px 8px 8px 16px; box-shadow: 0 1px 6px rgba(0,0,0,.05); }
+  .composer:focus-within { border-color: var(--muted); }
+  .composer textarea { flex: 1; border: 0; outline: 0; resize: none; background: transparent; color: var(--ink);
+                       font: inherit; line-height: 1.5; max-height: 220px; padding: 5px 0; }
+  .send { width: 34px; height: 34px; border-radius: 50%; background: var(--ink); color: var(--bg);
+          display: grid; place-items: center; flex: none; }
+  .hint { text-align: center; font-size: 12px; color: var(--muted); margin-top: 6px; }
+
+  /* ---- Markdown from the agent ---- */
+  .md p { margin: 0 0 10px; }
+  .md ul { margin: 0 0 10px; padding-left: 22px; }
+  .md h1, .md h2, .md h3, .md h4 { font-size: 15px; margin: 16px 0 6px; }
+  .md h1 { font-size: 18px; } .md h2 { font-size: 16.5px; }
+  .md ol { margin: 0 0 10px; padding-left: 24px; }
+  .md li { margin: 2px 0; }
+  .md blockquote { margin: 0 0 10px; padding-left: 12px; border-left: 3px solid var(--line); color: var(--muted); }
+  .md code { font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--bubble); padding: 0 4px; border-radius: 4px; }
+  .md pre { overflow-x: auto; background: var(--bubble); padding: 10px; border-radius: 8px; }
+  .md pre code { background: none; padding: 0; }
+  .md hr { border: 0; border-top: 1px solid var(--line); margin: 14px 0; }
+  .md > :last-child { margin-bottom: 0; }
+  .tablewrap { overflow-x: auto; margin: 0 0 12px; }
+  table { border-collapse: collapse; font-size: 13.5px; width: 100%; }
+  th, td { text-align: left; padding: 5px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th { border-bottom: 2px solid var(--line); font-weight: 600; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+
+  .cite { display: inline-block; padding: 0 6px; margin: 0 1px; border-radius: 4px;
+          font-size: 12px; line-height: 18px; vertical-align: 1px; }
+  .cite.m { background: var(--accent-soft); color: var(--accent); }
+  .cite.d { background: var(--doc-soft); color: var(--doc); }
+  .cite.active { outline: 2px solid currentColor; }
+  .cite.missing { text-decoration: line-through; opacity: .6; cursor: default; }
+
+  /* ---- source drawer (opens when a citation is clicked) ---- */
+  #detail { width: 0; overflow: hidden; border-left: 1px solid var(--line); background: var(--panel); }
+  .app.detail-open #detail { width: min(420px, 38vw); overflow-y: auto; min-height: 0; }
+  .detail-inner { padding: 14px 16px 24px; }
+  .detail-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+  #detail h2 { font-size: 15px; margin: 4px 0 6px; }
+  #detail dl { margin: 8px 0; font-size: 13px; }
+  #detail dt { font-weight: 600; margin-top: 8px; }
+  #detail dd { margin: 0; color: var(--muted); }
+  .links { display: flex; gap: 12px; flex-wrap: wrap; margin: 8px 0; font-size: 13px; }
+  .page { white-space: pre-wrap; font-size: 13px; max-height: 60vh; overflow-y: auto;
+          background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 10px; }
+  mark { background: var(--mark); color: inherit; }
+
+  /* ---- narrow screens: sidebar and drawer overlay the chat ---- */
+  .scrim { display: none; }
+  @media (max-width: 820px) {
+    .app, .app.no-side { grid-template-columns: minmax(0, 1fr); }
+    aside.side { position: fixed; inset: 0 auto 0 0; width: 280px; z-index: 20; transform: translateX(-100%);
+                 transition: transform .2s; }
+    .app.side-open aside.side { transform: none; }
+    #detail { position: fixed; inset: 0 0 0 auto; z-index: 20; }
+    .app.detail-open #detail { width: min(420px, 92vw); }
+    .app.side-open .scrim, .app.detail-open .scrim { display: block; position: fixed; inset: 0; z-index: 10;
+                                                      background: rgba(0,0,0,.35); }
+    .col { padding: 0 16px; }
+  }
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <aside class="side">
+    <div class="brand"><div>Civ Memory<small>Queens · 311, HPD and public documents</small></div>
+      <button class="icon-btn" id="hide-side" title="Close sidebar" aria-label="Close sidebar">⟨</button></div>
+    <button class="new-chat" id="new-chat"><span aria-hidden="true">＋</span> New chat</button>
+    <nav class="convos" id="convos" aria-label="Conversations"></nav>
+    <div class="side-foot">Conversations are saved and visible to everyone using this app.</div>
+  </aside>
+
+  <main class="chat">
+    <div class="topbar">
+      <button class="icon-btn" id="show-side" title="Open sidebar" aria-label="Open sidebar">☰</button>
+      <div class="title" id="title"></div>
+    </div>
+    <div id="thread"><div class="col" id="col"></div></div>
+    <div class="composer-wrap"><div class="col">
+      <form class="composer" id="composer">
+        <textarea id="q" rows="1" placeholder="Ask a question that crosses agencies…" aria-label="Message"></textarea>
+        <button class="send" id="send" type="submit" title="Send" aria-label="Send">↑</button>
+      </form>
+      <div class="hint">Enter to send · Shift+Enter for a new line · every number and claim links to its source</div>
+    </div></div>
+  </main>
+
+  <aside id="detail" aria-label="Source"><div class="detail-inner" id="detail-inner"></div></aside>
+  <div class="scrim" id="scrim"></div>
+</div>
+
+<script src="/vendor/marked.min.js"></script>
+<script src="/vendor/purify.min.js"></script>
+<script>
+const SUGGESTIONS = [
+  "Before the cooling-law hearing: how do heat complaints by community district compare with HPD violations, and what did the testimony and health reports say?",
+  "Which Queens community districts have the most heat complaints per resident?",
+  "How often are heat complaints closed without an inspection?",
+];
+const $ = (id) => document.getElementById(id);
+const state = {
+  conversations: [],     // sidebar list, newest first
+  id: null,              // open conversation id (null = new chat)
+  title: "",
+  messages: [],          // [{role, content, result}]
+  pending: null,         // question waiting for an answer
+  error: null,           // {message, question} from the last failed ask
+  nav: 0,                // bumped on every navigation; a late answer for an old view is not drawn
+};
+
+function el(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") e.className = v; else if (k.startsWith("on")) e.addEventListener(k.slice(2), v); else e.setAttribute(k, v);
+  }
+  for (const k of kids) if (k != null) e.append(k instanceof Node ? k : document.createTextNode(String(k)));
+  return e;
+}
+
+async function api(path, opts = {}) {
+  const resp = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts });
+  const body = await resp.json().catch(() => ({}));
+  if (!resp.ok) throw Object.assign(new Error(body.detail || resp.statusText), { status: resp.status });
+  return body;
+}
+
+// ---------------------------------------------------------------- Markdown + citations
+// marked -> HTML, DOMPurify strips anything executable (the answer can quote web pages),
+// then citation markers in text nodes become clickable chips.
+marked.setOptions({ gfm: true, breaks: false });
+DOMPurify.addHook("afterSanitizeAttributes", (node) => {
+  if (node.tagName === "A") { node.setAttribute("target", "_blank"); node.setAttribute("rel", "noopener noreferrer"); }
+});
+const CITE_GROUP = /\[((?:[MD]\d+)(?:\s*[,;]\s*[MD]\d+)*)\]/g;  // [M1], [D12], [D701, D702]
+
+function citationChip(id, result) {
+  const kind = id[0] === "M" ? "m" : "d";
+  const known = kind === "m" ? result.metrics?.[id] : result.passages?.[id];
+  return el("button", { class: `cite ${kind}${known ? "" : " missing"}`,
+    title: known ? "Show source" : "Cited but not returned by any tool",
+    onclick: (e) => known && show(result, kind, id, e.currentTarget) }, id);
+}
+
+function linkifyCitations(root, result) {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode: (n) => n.parentElement.closest("code, pre, button") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT });
+  const nodes = []; while (walker.nextNode()) nodes.push(walker.currentNode);
+  for (const node of nodes) {
+    const text = node.nodeValue; CITE_GROUP.lastIndex = 0;
+    if (!CITE_GROUP.test(text)) continue;
+    const frag = document.createDocumentFragment(); let last = 0; CITE_GROUP.lastIndex = 0;
+    for (const m of text.matchAll(CITE_GROUP)) {
+      frag.append(text.slice(last, m.index));
+      for (const id of m[1].split(/\s*[,;]\s*/)) frag.append(citationChip(id, result));
+      last = m.index + m[0].length;
+    }
+    frag.append(text.slice(last));
+    node.replaceWith(frag);
+  }
+}
+
+function renderAnswer(text, result) {
+  const box = el("div", { class: "md" });
+  box.innerHTML = DOMPurify.sanitize(marked.parse(text));
+  for (const table of box.querySelectorAll("table")) {           // wide tables scroll, page doesn't
+    const wrap = el("div", { class: "tablewrap" }); table.replaceWith(wrap); wrap.append(table);
+    for (const cell of table.querySelectorAll("td, th"))
+      if (/^[\s$±+\-–]*[\d,.]+\s*%?(\s*±\s*[\d,.]+)?\s*$/.test(cell.textContent.replace(CITE_GROUP, "")))
+        cell.classList.add("num");  // ignore citation markers when deciding if a cell is numeric
+    const rows = [...table.querySelectorAll("tbody tr")];             // align headers with numeric columns
+    table.querySelectorAll("thead th").forEach((th, i) => {
+      const nums = rows.filter(r => r.children[i]?.classList.contains("num")).length;
+      if (rows.length && nums * 2 > rows.length) th.classList.add("num");
+    });
+  }
+  linkifyCitations(box, result);
+  return box;
+}
+
+// ---------------------------------------------------------------- source drawer
+const isNum = (v) => v !== null && v !== "" && !isNaN(Number(v));
+const label = (member) => member.split(".").slice(1).join(".").replace(/_/g, " ");
+
+function openDetail(...kids) {
+  $("detail-inner").replaceChildren(
+    el("div", { class: "detail-head" }, el("div", {}, ...kids.splice(0, 1)),
+       el("button", { class: "icon-btn", title: "Close", "aria-label": "Close source", onclick: closeDetail }, "✕")),
+    ...kids);
+  $("app").classList.add("detail-open");
+}
+function closeDetail() {
+  $("app").classList.remove("detail-open");
+  document.querySelectorAll(".cite.active").forEach(c => c.classList.remove("active"));
+}
+
+function show(result, kind, id, chip) {
+  document.querySelectorAll(".cite.active").forEach(c => c.classList.remove("active"));
+  chip?.classList.add("active");
+  if (kind === "m") {
+    const m = result.metrics[id];
+    const dl = el("dl");
+    for (const [member, def] of Object.entries(m.definitions || {})) dl.append(el("dt", {}, member), el("dd", {}, def || "—"));
+    const q = m.query || {};
+    if (q.filters?.length) dl.append(el("dt", {}, "Filters"), el("dd", {}, q.filters.map(f => `${f.member} ${f.operator} ${(f.values || []).join(", ")}`).join("; ")));
+    for (const t of q.timeDimensions || []) dl.append(el("dt", {}, "Time"), el("dd", {}, `${t.dimension} ${t.dateRange ? [].concat(t.dateRange).join(" to ") : "(all)"} ${t.granularity ? "by " + t.granularity : ""}`));
+    dl.append(el("dt", {}, "Data as of"), el("dd", {}, Object.entries(m.data_as_of || {}).map(([k, v]) => `${k}: ${v ? new Date(v).toLocaleString() : "never synced"}`).join("; ") || "—"));
+    const rows = m.rows || [];
+    let data = el("p", { class: "meta" }, "No rows.");
+    if (rows.length) {
+      const cols = Object.keys(rows[0]);
+      const table = el("table", {}, el("thead", {}, el("tr", {}, ...cols.map(c => el("th", { class: isNum(rows[0][c]) ? "num" : "" }, label(c))))));
+      const tb = el("tbody");
+      for (const r of rows) tb.append(el("tr", {}, ...cols.map(c => el("td", { class: isNum(r[c]) ? "num" : "" }, isNum(r[c]) ? Number(r[c]).toLocaleString() : (r[c] ?? "—")))));
+      table.append(tb); data = el("div", { class: "tablewrap" }, table);
+    }
+    openDetail(el("h2", {}, `${id} · verified metric`), dl, data,
+               m.truncated ? el("p", { class: "meta" }, "Truncated at 200 rows.") : null);
+  } else {
+    const p = result.passages[id];
+    const links = el("div", { class: "links" }, el("a", { href: `/pdf/${encodeURIComponent(p.slug)}#page=${p.page_no}`, target: "_blank" }, `Open PDF at page ${p.page_no}`));
+    if (p.url) links.append(el("a", { href: p.url, target: "_blank", rel: "noopener noreferrer" }, "Original source"));
+    const page = el("div", { class: "page" }, "Loading page…");
+    openDetail(el("h2", {}, p.title),
+      el("div", { class: "meta" }, [p.kind === "source" ? "original source" : "corpus summary", p.agency, p.doc_type, p.published_date, `page ${p.page_no}`].filter(Boolean).join(" · ")),
+      links, page);
+    api(`/api/chunk/${p.chunk_id}`).then(c => {
+      const t = c.page_text;
+      const mark = el("mark", {}, t.slice(c.char_start, c.char_end));
+      page.replaceChildren(t.slice(0, c.char_start), mark, t.slice(c.char_end));
+      mark.scrollIntoView({ block: "center" });
+    }).catch(e => page.replaceChildren(el("span", { class: "error" }, `Could not load page: ${e.message}`)));
+  }
+}
+
+// ---------------------------------------------------------------- rendering
+function costLine(result) {
+  const c = result.cost || {}, trace = result.trace || [];
+  const tokens = (c.input_tokens || 0) + (c.output_tokens || 0);
+  const bits = [result.model, tokens ? `${tokens.toLocaleString()} tokens` : null,
+                c.claude_equiv_usd != null ? `$${c.claude_equiv_usd.toFixed(4)} at Claude Haiku prices` : null,
+                result.hit_tool_limit ? "hit tool-call limit" : null].filter(Boolean);
+  const details = trace.length ? el("details", {}, el("summary", {}, `${trace.length} tool call${trace.length === 1 ? "" : "s"}`),
+    ...trace.map(t => el("div", { class: `trace${t.ok ? "" : " error"}` },
+      `${t.tool} ${typeof t.args === "string" ? t.args : JSON.stringify(t.args)}${t.ok ? "" : " → " + t.error}`))) : null;
+  return el("div", { class: "meta-line" }, bits.join(" · "), details ? " · " : null, details);
+}
+
+function renderThread() {
+  const col = $("col");
+  $("title").textContent = state.id ? state.title : "";
+  if (!state.messages.length && !state.pending && !state.error) {
+    col.replaceChildren(el("div", { class: "empty" },
+      el("h2", {}, "What do you need to know about Queens?"),
+      el("p", {}, "Answers combine 311 heat complaints, HPD violations, Census population and public documents, with a source for every number."),
+      el("div", { class: "suggest" }, ...SUGGESTIONS.map(s => el("button", { onclick: () => send(s) }, s)))));
+    return;
+  }
+  const msgs = el("div", { class: "msgs" });
+  for (const m of state.messages) {
+    if (m.role === "user") msgs.append(el("div", { class: "msg user" }, el("div", { class: "bubble" }, m.content)));
+    else msgs.append(el("div", { class: "msg assistant" },
+      renderAnswer(m.content || "(no answer)", m.result || {}), m.result ? costLine(m.result) : null));
+  }
+  if (state.pending) msgs.append(
+    el("div", { class: "msg user" }, el("div", { class: "bubble" }, state.pending)),
+    el("div", { class: "msg assistant" }, el("span", { class: "meta thinking" }, "Querying metrics and documents")));
+  if (state.error) msgs.append(
+    el("div", { class: "msg user" }, el("div", { class: "bubble" }, state.error.question)),
+    el("div", { class: "msg assistant" }, el("p", { class: "error" }, `Couldn't answer: ${state.error.message}. `,
+      el("button", { class: "cite m", onclick: () => { const q = state.error.question; state.error = null; send(q); } }, "Retry"))));
+  col.replaceChildren(msgs);
+}
+
+function renderSidebar() {
+  const nav = $("convos");
+  if (!state.conversations.length) { nav.replaceChildren(el("div", { class: "label" }, "No saved conversations yet.")); return; }
+  nav.replaceChildren(el("div", { class: "label" }, "Recent"), ...state.conversations.map(c => {
+    const row = el("div", { class: `convo${c.id === state.id ? " active" : ""}` });
+    row.append(
+      el("button", { class: "open", title: c.title, onclick: () => { location.hash = c.id; } }, c.title),
+      el("button", { class: "act", title: "Rename", "aria-label": `Rename ${c.title}`, onclick: () => startRename(row, c) }, "✎"),
+      el("button", { class: "act", title: "Delete", "aria-label": `Delete ${c.title}`, onclick: () => remove(c) }, "🗑"));
+    return row;
+  }));
+}
+
+const scrollToBottom = () => { const t = $("thread"); t.scrollTop = t.scrollHeight; };
+
+// ---------------------------------------------------------------- actions
+async function refreshList() {
+  try { state.conversations = await api("/api/conversations"); }
+  catch (e) { state.conversations = []; }
+  renderSidebar();
+}
+
+async function openConversation(id) {
+  state.nav++; closeDetail(); state.error = null; state.pending = null;
+  if (!id) { state.id = null; state.title = ""; state.messages = []; renderSidebar(); renderThread(); $("q").focus(); return; }
+  try {
+    const c = await api(`/api/conversations/${encodeURIComponent(id)}`);
+    Object.assign(state, { id: c.id, title: c.title, messages: c.messages });
+  } catch (e) {
+    Object.assign(state, { id: null, title: "", messages: [] });
+    if (e.status === 404) history.replaceState(null, "", location.pathname);
+  }
+  renderSidebar(); renderThread(); scrollToBottom();
+  if (matchMedia("(max-width: 820px)").matches) $("app").classList.remove("side-open");
+}
+
+async function send(text) {
+  const question = (text ?? $("q").value).trim();
+  if (!question || state.pending) return;
+  const nav = state.nav;
+  state.pending = question; state.error = null;
+  $("q").value = ""; autosize(); $("send").disabled = true;
+  renderThread(); scrollToBottom();
+  try {
+    const body = await api("/api/ask", { method: "POST", body: JSON.stringify({ question, conversation_id: state.id }) });
+    if (nav !== state.nav) { await refreshList(); return; }   // user moved on; the turn is saved server-side
+    state.messages.push({ role: "user", content: question }, { role: "assistant", content: body.answer, result: body });
+    if (!state.id) {                       // first answer created the conversation
+      state.id = body.conversation_id;
+      history.replaceState(null, "", `#${state.id}`);
+    }
+    await refreshList();
+    state.title = state.conversations.find(c => c.id === state.id)?.title || state.title;
+  } catch (e) {
+    if (nav !== state.nav) return;
+    state.error = { message: e.message || String(e), question };   // nothing was saved; offer a retry
+  } finally {
+    $("send").disabled = false;
+    if (nav === state.nav) { state.pending = null; renderThread(); scrollToBottom(); }
+  }
+}
+
+function startRename(row, c) {
+  const input = el("input", { value: c.title, "aria-label": "Conversation title" });
+  let done = false;
+  const finish = async (save) => {
+    if (done) return; done = true;
+    const title = input.value.trim();
+    if (save && title && title !== c.title) {
+      try { await api(`/api/conversations/${encodeURIComponent(c.id)}`, { method: "PATCH", body: JSON.stringify({ title }) }); }
+      catch (e) { alert(`Rename failed: ${e.message}`); }
+    }
+    await refreshList();
+    if (c.id === state.id) { state.title = state.conversations.find(x => x.id === c.id)?.title || state.title; renderThread(); }
+  };
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") finish(true); if (e.key === "Escape") finish(false); });
+  input.addEventListener("blur", () => finish(true));
+  row.replaceChildren(input); input.focus(); input.select();
+}
+
+async function remove(c) {
+  if (!confirm(`Delete "${c.title}"? This can't be undone.`)) return;
+  try { await api(`/api/conversations/${encodeURIComponent(c.id)}`, { method: "DELETE" }); }
+  catch (e) { if (e.status !== 404) { alert(`Delete failed: ${e.message}`); return; } }
+  if (c.id === state.id) location.hash = "";
+  await refreshList();
+}
+
+// ---------------------------------------------------------------- wiring
+function autosize() { const q = $("q"); q.style.height = "auto"; q.style.height = Math.min(q.scrollHeight, 220) + "px"; }
+$("q").addEventListener("input", autosize);
+$("q").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
+});
+$("composer").addEventListener("submit", (e) => { e.preventDefault(); send(); });
+$("new-chat").addEventListener("click", () => { if (location.hash) location.hash = ""; else openConversation(null); });
+const narrow = () => matchMedia("(max-width: 820px)").matches;
+$("show-side").addEventListener("click", () => {
+  if (narrow()) $("app").classList.add("side-open"); else $("app").classList.toggle("no-side");
+});
+$("hide-side").addEventListener("click", () => {
+  if (narrow()) $("app").classList.remove("side-open"); else $("app").classList.add("no-side");
+});
+$("scrim").addEventListener("click", () => { $("app").classList.remove("side-open"); closeDetail(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDetail(); });
+window.addEventListener("hashchange", () => openConversation(location.hash.slice(1) || null));
+
+refreshList().then(() => openConversation(location.hash.slice(1) || null));
+</script>
+</body>
+</html>
