@@ -10,6 +10,7 @@
     --hover: #e6e5e0; --bubble: #e9e8e3;
     --accent: #1f5f8b; --accent-soft: #e6eff6; --doc: #7a4b0f; --doc-soft: #f7ecdc; --mark: #ffe58a;
     --error: #b3261e;
+    --series-1: #257de0; --warn-soft: #fdf1dc; --warn-ink: #7a4b0f;  /* chart series: dataviz reference palette */
   }
   @media (prefers-color-scheme: dark) {
     :root {
@@ -17,6 +18,7 @@
       --hover: #2a2a28; --bubble: #2c2c2a;
       --accent: #7fb5dc; --accent-soft: #1d2f3d; --doc: #e0b77a; --doc-soft: #3a2d1b; --mark: #6b5a12;
       --error: #f2948c;
+      --series-1: #338ced; --warn-soft: #3a2d1b; --warn-ink: #e0b77a;
     }
   }
   * { box-sizing: border-box; }
@@ -123,6 +125,43 @@
   .cite.active { outline: 2px solid currentColor; }
   .cite.missing { text-decoration: line-through; opacity: .6; cursor: default; }
 
+  /* ---- dashboard offer (under an answer) ---- */
+  .offer { margin-top: 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px;
+           background: var(--panel); display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  .offer > div:first-child { flex: 1; min-width: 200px; }
+  .offer-btn { padding: 7px 14px; border-radius: 8px; background: var(--ink); color: var(--bg); }
+  .offer .error { flex-basis: 100%; font-size: 13px; }
+
+  /* ---- dashboard page (/d/<id>) ---- */
+  .app.dash-mode .composer-wrap { display: none; }
+  .app.dash-mode .col { max-width: 1120px; }
+  .dash { padding: 4px 0 40px; }
+  .dash-head { display: flex; align-items: flex-start; gap: 12px; margin: 4px 0 16px; flex-wrap: wrap; }
+  .dash-head > div:first-child { flex: 1; min-width: 240px; }
+  .dash-head h1 { font-size: 22px; margin: 0 0 2px; }
+  .ghost { padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); font-size: 13.5px; }
+  .ghost:hover { background: var(--hover); }
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 14px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px;
+          display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .card.prompt { grid-column: 1 / -1; }
+  .card-head { display: flex; align-items: flex-start; gap: 8px; }
+  .card-head h3 { flex: 1; font-size: 15px; margin: 0; }
+  .card .fresh { margin-top: auto; padding-top: 4px; }
+  .warn { background: var(--warn-soft); color: var(--warn-ink); border-radius: 8px; padding: 8px 10px; font-size: 13px; }
+  .warn button { text-decoration: underline; margin-left: 4px; }
+  .bignum { font-size: 34px; font-weight: 650; font-variant-numeric: tabular-nums; line-height: 1.2; }
+  .viz { width: 100%; height: auto; display: block; overflow: visible; }
+  .viz text { fill: var(--muted); font-size: 11px; }
+  .viz .value { fill: var(--ink); font-variant-numeric: tabular-nums; }
+  .viz .grid { stroke: var(--line); stroke-width: 1; }
+  .viz .series { fill: none; stroke: var(--series-1); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+  .viz .bar { fill: var(--series-1); }
+  .viz .hit { fill: transparent; }
+  .viz .dot { fill: var(--series-1); stroke: var(--panel); stroke-width: 2; opacity: 0; }
+  .viz .pt:hover .dot, .viz .pt:focus .dot { opacity: 1; }
+  .viz .pt:hover .bar { opacity: .8; }
+
   /* ---- source drawer (opens when a citation is clicked) ---- */
   #detail { width: 0; overflow: hidden; border-left: 1px solid var(--line); background: var(--panel); }
   .app.detail-open #detail { width: min(420px, 38vw); overflow-y: auto; min-height: 0; }
@@ -159,7 +198,7 @@
       <button class="icon-btn" id="hide-side" title="Close sidebar" aria-label="Close sidebar">⟨</button></div>
     <button class="new-chat" id="new-chat"><span aria-hidden="true">＋</span> New chat</button>
     <nav class="convos" id="convos" aria-label="Conversations"></nav>
-    <div class="side-foot">Conversations are saved and visible to everyone using this app.</div>
+    <div class="side-foot">Conversations and dashboards are saved and visible to everyone using this app.</div>
   </aside>
 
   <main class="chat">
@@ -198,7 +237,12 @@ const state = {
   pending: null,         // question waiting for an answer
   error: null,           // {message, question} from the last failed ask
   nav: 0,                // bumped on every navigation; a late answer for an old view is not drawn
+  dashboards: [],        // sidebar list
+  building: {},          // offer_id -> {busy} | {error} while a dashboard is being built
+  dash: null,            // open dashboard (dashboard page only)
+  refreshing: new Set(), // component ids being refreshed
 };
+const DASH_PATH = location.pathname.match(/^\/d\/([^/]+)\/?$/);  // /d/<id> is a dashboard page
 
 function el(tag, attrs = {}, ...kids) {
   const e = document.createElement(tag);
@@ -285,6 +329,16 @@ function closeDetail() {
   document.querySelectorAll(".cite.active").forEach(c => c.classList.remove("active"));
 }
 
+function rowsTable(rows) {
+  if (!rows.length) return el("p", { class: "meta" }, "No rows.");
+  const cols = Object.keys(rows[0]);
+  const table = el("table", {}, el("thead", {}, el("tr", {}, ...cols.map(c => el("th", { class: isNum(rows[0][c]) ? "num" : "" }, label(c))))));
+  const tb = el("tbody");
+  for (const r of rows) tb.append(el("tr", {}, ...cols.map(c => el("td", { class: isNum(r[c]) ? "num" : "" }, isNum(r[c]) ? Number(r[c]).toLocaleString() : (r[c] ?? "—")))));
+  table.append(tb);
+  return el("div", { class: "tablewrap" }, table);
+}
+
 function show(result, kind, id, chip) {
   document.querySelectorAll(".cite.active").forEach(c => c.classList.remove("active"));
   chip?.classList.add("active");
@@ -296,15 +350,7 @@ function show(result, kind, id, chip) {
     if (q.filters?.length) dl.append(el("dt", {}, "Filters"), el("dd", {}, q.filters.map(f => `${f.member} ${f.operator} ${(f.values || []).join(", ")}`).join("; ")));
     for (const t of q.timeDimensions || []) dl.append(el("dt", {}, "Time"), el("dd", {}, `${t.dimension} ${t.dateRange ? [].concat(t.dateRange).join(" to ") : "(all)"} ${t.granularity ? "by " + t.granularity : ""}`));
     dl.append(el("dt", {}, "Data as of"), el("dd", {}, Object.entries(m.data_as_of || {}).map(([k, v]) => `${k}: ${v ? new Date(v).toLocaleString() : "never synced"}`).join("; ") || "—"));
-    const rows = m.rows || [];
-    let data = el("p", { class: "meta" }, "No rows.");
-    if (rows.length) {
-      const cols = Object.keys(rows[0]);
-      const table = el("table", {}, el("thead", {}, el("tr", {}, ...cols.map(c => el("th", { class: isNum(rows[0][c]) ? "num" : "" }, label(c))))));
-      const tb = el("tbody");
-      for (const r of rows) tb.append(el("tr", {}, ...cols.map(c => el("td", { class: isNum(r[c]) ? "num" : "" }, isNum(r[c]) ? Number(r[c]).toLocaleString() : (r[c] ?? "—")))));
-      table.append(tb); data = el("div", { class: "tablewrap" }, table);
-    }
+    const data = rowsTable(m.rows || []);
     openDetail(el("h2", {}, `${id} · verified metric`), dl, data,
                m.truncated ? el("p", { class: "meta" }, "Truncated at 200 rows.") : null);
   } else {
@@ -351,7 +397,8 @@ function renderThread() {
   for (const m of state.messages) {
     if (m.role === "user") msgs.append(el("div", { class: "msg user" }, el("div", { class: "bubble" }, m.content)));
     else msgs.append(el("div", { class: "msg assistant" },
-      renderAnswer(m.content || "(no answer)", m.result || {}), m.result ? costLine(m.result) : null));
+      renderAnswer(m.content || "(no answer)", m.result || {}), m.result ? costLine(m.result) : null,
+      ...(m.result?.offers || []).map(offerBox)));
   }
   if (state.pending) msgs.append(
     el("div", { class: "msg user" }, el("div", { class: "bubble" }, state.pending)),
@@ -365,11 +412,14 @@ function renderThread() {
 
 function renderSidebar() {
   const nav = $("convos");
-  if (!state.conversations.length) { nav.replaceChildren(el("div", { class: "label" }, "No saved conversations yet.")); return; }
-  nav.replaceChildren(el("div", { class: "label" }, "Recent"), ...state.conversations.map(c => {
+  const dashes = state.dashboards.length ? [el("div", { class: "label" }, "Dashboards"), ...state.dashboards.map(d =>
+    el("div", { class: `convo${d.id === state.dash?.id ? " active" : ""}` },
+      el("button", { class: "open", title: d.issue_title, onclick: () => { location.href = `/d/${encodeURIComponent(d.id)}`; } }, d.issue_title)))] : [];
+  if (!state.conversations.length) { nav.replaceChildren(...dashes, el("div", { class: "label" }, "No saved conversations yet.")); return; }
+  nav.replaceChildren(...dashes, el("div", { class: "label" }, "Recent"), ...state.conversations.map(c => {
     const row = el("div", { class: `convo${c.id === state.id ? " active" : ""}` });
     row.append(
-      el("button", { class: "open", title: c.title, onclick: () => { location.hash = c.id; } }, c.title),
+      el("button", { class: "open", title: c.title, onclick: () => { if (DASH_PATH) location.href = `/#${c.id}`; else location.hash = c.id; } }, c.title),
       el("button", { class: "act", title: "Rename", "aria-label": `Rename ${c.title}`, onclick: () => startRename(row, c) }, "✎"),
       el("button", { class: "act", title: "Delete", "aria-label": `Delete ${c.title}`, onclick: () => remove(c) }, "🗑"));
     return row;
@@ -380,8 +430,9 @@ const scrollToBottom = () => { const t = $("thread"); t.scrollTop = t.scrollHeig
 
 // ---------------------------------------------------------------- actions
 async function refreshList() {
-  try { state.conversations = await api("/api/conversations"); }
-  catch (e) { state.conversations = []; }
+  const [convos, dashes] = await Promise.allSettled([api("/api/conversations"), api("/api/dashboards")]);
+  state.conversations = convos.status === "fulfilled" ? convos.value : [];
+  state.dashboards = dashes.status === "fulfilled" ? dashes.value : [];
   renderSidebar();
 }
 
@@ -451,6 +502,194 @@ async function remove(c) {
   await refreshList();
 }
 
+// ---------------------------------------------------------------- dashboards
+// The agent offers a dashboard (result.offers); building it drafts Components from the
+// conversation. Each Component shows its last good snapshot, its freshness, and a failed
+// refresh when there is one. Charts are drawn here from stored metric rows, never by the model.
+const when = (t) => t ? new Date(t).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "—";
+const fmtNum = (v) => Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
+
+function offerBox(offer) {
+  const s = state.building[offer.offer_id] || {};
+  const btn = el("button", { class: `offer-btn${s.busy ? " thinking" : ""}`, onclick: () => buildDashboard(offer) },
+                 s.busy ? "Building dashboard" : s.error ? "Retry" : "Build dashboard");
+  btn.disabled = !!s.busy;
+  return el("div", { class: "offer" },
+    el("div", {}, el("strong", {}, offer.issue_title),
+       el("div", { class: "meta" }, "A dashboard for this issue: metrics, new documents and key players, refreshed nightly.")),
+    btn, s.error ? el("div", { class: "error" }, `Couldn't build it: ${s.error}`) : null);
+}
+
+async function buildDashboard(offer) {
+  if (state.building[offer.offer_id]?.busy) return;
+  const nav = state.nav;
+  state.building[offer.offer_id] = { busy: true }; renderThread();
+  try {
+    const d = await api("/api/dashboards", { method: "POST", body: JSON.stringify({ conversation_id: state.id, offer_id: offer.offer_id }) });
+    location.href = `/d/${encodeURIComponent(d.id)}`;
+  } catch (e) {
+    state.building[offer.offer_id] = { error: e.message || String(e) };
+    if (nav === state.nav) renderThread();
+  }
+}
+
+async function openDashboard(id) {
+  $("app").classList.add("dash-mode");
+  try { state.dash = await api(`/api/dashboards/${encodeURIComponent(id)}`); }
+  catch (e) {
+    $("col").replaceChildren(el("div", { class: "empty" }, el("h2", {}, e.status === 404 ? "Dashboard not found" : "Couldn't load the dashboard"),
+      el("p", {}, e.status === 404 ? "It may have been deleted." : e.message), el("a", { href: "/" }, "Back to chat")));
+    return;
+  }
+  document.title = `${state.dash.issue_title} · Civ Memory`;
+  renderSidebar(); renderDashboard();
+  for (const c of state.dash.components) if (!c.latest) refreshComponent(c.id);  // new dashboard: fill it now
+}
+
+async function refreshComponent(id) {
+  if (state.refreshing.has(id)) return;
+  const dashId = state.dash.id;
+  state.refreshing.add(id); renderDashboard();
+  try {
+    const c = await api(`/api/components/${id}/refresh`, { method: "POST" });
+    if (state.dash?.id === dashId) state.dash.components = state.dash.components.map(x => x.id === id ? c : x);
+  } catch (e) {   // the request itself failed (server down): show it like a failed refresh, keep the last good result
+    const c = state.dash?.components.find(x => x.id === id);
+    if (c) c.latest = { ok: false, error: e.message || String(e), refreshed_at: new Date().toISOString() };
+  } finally {
+    state.refreshing.delete(id);
+    if (state.dash?.id === dashId) renderDashboard();
+  }
+}
+
+async function deleteDashboard() {
+  if (!confirm(`Delete the dashboard "${state.dash.issue_title}"? This can't be undone.`)) return;
+  try { await api(`/api/dashboards/${encodeURIComponent(state.dash.id)}`, { method: "DELETE" }); location.href = "/"; }
+  catch (e) { alert(`Delete failed: ${e.message}`); }
+}
+
+function renderDashboard() {
+  const d = state.dash;
+  $("title").textContent = "";
+  const problems = d.draft_problems?.length ? el("details", { class: "meta" },
+    el("summary", {}, `${d.draft_problems.length} suggested component${d.draft_problems.length === 1 ? " was" : "s were"} left out`),
+    ...d.draft_problems.map(p => el("div", {}, p))) : null;
+  $("col").replaceChildren(el("div", { class: "dash" },
+    el("div", { class: "dash-head" },
+      el("div", {}, el("h1", {}, d.issue_title),
+        el("div", { class: "meta" }, "Refreshed nightly", d.conversation_id ? " · " : null,
+          d.conversation_id ? el("a", { href: `/#${d.conversation_id}` }, "open the conversation it came from") : null)),
+      el("button", { class: "ghost", onclick: () => d.components.forEach(c => refreshComponent(c.id)) }, "Refresh all now"),
+      el("button", { class: "ghost", onclick: deleteDashboard }, "Delete")),
+    problems,
+    el("div", { class: "cards" }, ...d.components.map(card))));
+}
+
+function card(c) {
+  const busy = state.refreshing.has(c.id), snap = c.last_good, failed = c.latest && !c.latest.ok;
+  const refresh = el("button", { class: "icon-btn", title: "Refresh now", "aria-label": `Refresh ${c.title}`, onclick: () => refreshComponent(c.id) }, "↻");
+  refresh.disabled = busy;
+  let body;
+  if (snap) body = c.kind === "metric" ? metricBody(c, snap.result) : promptBody(c, snap.result);
+  else body = el("p", { class: `meta${busy ? " thinking" : ""}` }, busy ? "Refreshing" : "No successful refresh yet.");
+  const asOf = c.kind === "metric" && snap ? Object.values(snap.result.data_as_of || {}).filter(Boolean).sort()[0] : null;
+  const fresh = el("div", { class: "meta fresh" }, [snap ? `Updated ${when(snap.refreshed_at)}` : null,
+    asOf ? `data as of ${when(asOf)}` : null, busy && snap ? "refreshing…" : null].filter(Boolean).join(" · "));
+  const warn = failed ? el("div", { class: "warn" }, `Last refresh failed (${when(c.latest.refreshed_at)}): ${c.latest.error}.`,
+    snap ? " Showing the last good result." : "", busy ? null : el("button", { onclick: () => refreshComponent(c.id) }, "Retry")) : null;
+  return el("section", { class: `card ${c.kind}` }, el("div", { class: "card-head" }, el("h3", {}, c.title), refresh), warn, body, fresh);
+}
+
+function promptBody(c, result) {
+  const s = c.spec || {};
+  const scope = s.since ? `Documents dated ${s.since} or later` : s.window_days ? `Documents from the last ${s.window_days} days` : "All documents";
+  return el("div", {}, renderAnswer(result.answer || "(no answer)", result), el("div", { class: "meta" }, scope));
+}
+
+function metricBody(c, r) {
+  const rows = r.rows || [], q = r.query || {}, measures = q.measures || [], dims = q.dimensions || [];
+  const td = (q.timeDimensions || [])[0], chart = c.layout?.chart || "table";
+  const one = measures.length === 1, m = measures[0];
+  const cite = citationChip("M1", { metrics: { M1: r } });   // opens definitions, filters, data-as-of and the full table
+  let viz;
+  if (!rows.length) viz = el("p", { class: "meta" }, "No rows for this window.");
+  else if (chart === "number" && one && rows.length === 1 && !dims.length) viz = bigNumber(c, rows[0][m], m);
+  else if (chart === "line" && one && td?.granularity && !dims.length) viz = lineChart(rows, `${td.dimension}.${td.granularity}`, m);
+  else if (chart === "bar" && one && dims.length === 1 && !td?.granularity) viz = barChart(rows, dims[0], m);
+  else viz = rowsTable(rows);   // anything else, including several measures: never a dual-axis chart
+  const range = td?.dateRange ? ` · ${[].concat(td.dateRange).join(" to ")}` : "";
+  return el("div", {}, viz, el("div", { class: "meta" }, measures.map(label).join(", "), range, " ", cite,
+    r.truncated ? " · truncated at 200 rows" : ""));
+}
+
+function bigNumber(c, value, m) {
+  const prev = c.previous_good?.result?.rows?.[0]?.[m];
+  let delta = "First snapshot; changes show from the next refresh.";
+  if (isNum(prev) && isNum(value)) {
+    const diff = Number(value) - Number(prev);
+    delta = diff === 0 ? `No change since ${when(c.previous_good.refreshed_at)}`
+                       : `${diff > 0 ? "+" : "−"}${fmtNum(Math.abs(diff))} since ${when(c.previous_good.refreshed_at)}`;
+  }
+  return el("div", {}, el("div", { class: "bignum" }, isNum(value) ? fmtNum(value) : "—"), el("div", { class: "meta" }, delta));
+}
+
+const SVG = "http://www.w3.org/2000/svg";
+function svg(tag, attrs = {}, ...kids) {
+  const e = document.createElementNS(SVG, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  for (const k of kids) if (k != null) e.append(k instanceof Node ? k : document.createTextNode(String(k)));
+  return e;
+}
+function niceMax(v) {
+  if (!(v > 0)) return 1;
+  const p = 10 ** Math.floor(Math.log10(v));
+  return [1, 2, 2.5, 5, 10].map(f => f * p).find(n => n >= v);
+}
+
+function lineChart(rows, xKey, yKey) {
+  const pts = rows.map(r => ({ x: new Date(r[xKey]), y: Number(r[yKey]), raw: r[xKey] }))
+                  .filter(p => !isNaN(p.x) && !isNaN(p.y)).sort((a, b) => a.x - b.x);
+  if (pts.length < 2) return rowsTable(rows);
+  const W = 300, H = 170, L = 40, R = 8, T = 8, B = 22;  // drawn at card width so 11px text stays 11px
+  const x0 = +pts[0].x, x1 = +pts.at(-1).x, yMax = niceMax(Math.max(...pts.map(p => p.y)));
+  const sx = (t) => L + (t - x0) / (x1 - x0) * (W - L - R), sy = (v) => H - B - v / yMax * (H - T - B);
+  const mon = (d) => d.toLocaleDateString([], { month: "short", year: "numeric", timeZone: "UTC" });
+  const g = svg("svg", { class: "viz", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `${label(yKey)} over time` });
+  for (const v of [0, yMax / 2, yMax]) g.append(svg("line", { class: "grid", x1: L, x2: W - R, y1: sy(v), y2: sy(v) }),
+    svg("text", { x: L - 6, y: sy(v) + 4, "text-anchor": "end" }, fmtNum(v)));
+  g.append(svg("text", { x: L, y: H - 6 }, mon(pts[0].x)), svg("text", { x: W - R, y: H - 6, "text-anchor": "end" }, mon(pts.at(-1).x)));
+  g.append(svg("path", { class: "series", d: pts.map((p, i) => `${i ? "L" : "M"}${sx(+p.x)},${sy(p.y)}`).join("") }));
+  const band = (W - L - R) / (pts.length - 1);
+  for (const p of pts) g.append(svg("g", { class: "pt", tabindex: 0 },   // hover/focus target wider than the line
+    svg("rect", { class: "hit", x: sx(+p.x) - band / 2, y: T, width: band, height: H - T - B }),
+    svg("circle", { class: "dot", cx: sx(+p.x), cy: sy(p.y), r: 4 }),
+    svg("title", {}, `${mon(p.x)}: ${fmtNum(p.y)}`)));
+  return g;
+}
+
+function barChart(rows, dimKey, yKey) {
+  const items = rows.map(r => ({ name: r[dimKey] ?? "No district", y: Number(r[yKey]) })).filter(i => !isNaN(i.y))
+                    .sort((a, b) => b.y - a.y).slice(0, 15);
+  if (!items.length) return rowsTable(rows);
+  const W = 300, LBL = 104, VAL = 40, ROW = 24, BAR = 16, T = 4;
+  const H = T + items.length * ROW, yMax = Math.max(...items.map(i => i.y)) || 1;
+  const sx = (v) => v / yMax * (W - LBL - VAL);
+  const g = svg("svg", { class: "viz", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `${label(yKey)} by ${label(dimKey)}` });
+  items.forEach((it, i) => {
+    const y = T + i * ROW, w = sx(it.y), r = Math.min(4, w), x0 = LBL;
+    // square at the baseline, 4px rounded data end
+    const d = w <= 0 ? "" : `M${x0},${y}H${x0 + w - r}Q${x0 + w},${y} ${x0 + w},${y + r}V${y + BAR - r}Q${x0 + w},${y + BAR} ${x0 + w - r},${y + BAR}H${x0}Z`;
+    const name = String(it.name).length > 16 ? String(it.name).slice(0, 15) + "…" : String(it.name);
+    g.append(svg("g", { class: "pt", tabindex: 0 },
+      svg("rect", { class: "hit", x: 0, y: y - 2, width: W, height: ROW }),
+      svg("text", { x: LBL - 8, y: y + 12, "text-anchor": "end" }, name),
+      d ? svg("path", { class: "bar", d }) : null,
+      svg("text", { class: "value", x: x0 + w + 6, y: y + 12 }, fmtNum(it.y)),
+      svg("title", {}, `${it.name}: ${fmtNum(it.y)}`)));
+  });
+  return g;
+}
+
 // ---------------------------------------------------------------- wiring
 function autosize() { const q = $("q"); q.style.height = "auto"; q.style.height = Math.min(q.scrollHeight, 220) + "px"; }
 $("q").addEventListener("input", autosize);
@@ -458,7 +697,9 @@ $("q").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
 });
 $("composer").addEventListener("submit", (e) => { e.preventDefault(); send(); });
-$("new-chat").addEventListener("click", () => { if (location.hash) location.hash = ""; else openConversation(null); });
+$("new-chat").addEventListener("click", () => {
+  if (DASH_PATH) location.href = "/"; else if (location.hash) location.hash = ""; else openConversation(null);
+});
 const narrow = () => matchMedia("(max-width: 820px)").matches;
 $("show-side").addEventListener("click", () => {
   if (narrow()) $("app").classList.add("side-open"); else $("app").classList.toggle("no-side");
@@ -468,9 +709,10 @@ $("hide-side").addEventListener("click", () => {
 });
 $("scrim").addEventListener("click", () => { $("app").classList.remove("side-open"); closeDetail(); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDetail(); });
-window.addEventListener("hashchange", () => openConversation(location.hash.slice(1) || null));
+window.addEventListener("hashchange", () => { if (!DASH_PATH) openConversation(location.hash.slice(1) || null); });
 
-refreshList().then(() => openConversation(location.hash.slice(1) || null));
+refreshList().then(() => DASH_PATH ? openDashboard(decodeURIComponent(DASH_PATH[1]))
+                                   : openConversation(location.hash.slice(1) || null));
 </script>
 </body>
 </html>

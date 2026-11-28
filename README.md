@@ -62,7 +62,7 @@ Key settings in `.env`:
 | `SOCRATA_APP_TOKEN` | Optional; avoids NYC Open Data rate limits |
 | `CENSUS_API_KEY` | Population, for per-capita rates |
 
-The schema is in `db/init/001_core.sql`. Docker applies it automatically when its volume is empty. Apply it by hand to any other database. Schema migrations are tracked in issue #6.
+The schema is in `db/init/` (`001_core.sql`, `002_dashboards.sql`). Docker applies it automatically when its volume is empty. Apply it by hand to any other database. Schema migrations are tracked in issue #6.
 
 ## Load data
 
@@ -85,6 +85,41 @@ uv run uvicorn civ.api:app --reload --port 8000    # UI and API at http://localh
 ```
 
 The Cube playground at http://localhost:4000 lets you browse every metric and the SQL Cube generates for it.
+
+## Dashboards
+
+When a question is about an ongoing issue, the agent offers to build a dashboard for it. Clicking the button turns the conversation into components: verified metrics (charted), standing questions answered from recent documents, and a list of key players to contact. Each dashboard has its own URL (`/d/<id>`) and is listed in the sidebar.
+
+Refresh every dashboard once a night with cron (`crontab -e`). Run the sync first so the metrics are current:
+
+```cron
+0 3 * * * cd /path/to/civ-memory && uv run python -m civ.sync && uv run python -m civ.dashboards refresh >> dashboards.log 2>&1
+```
+
+Each refresh saves a snapshot per component. A failed refresh is shown on its card next to the last good result. The tables are in `db/init/002_dashboards.sql`. Apply that file by hand to an existing database: it doesn't run automatically when the Docker volume already exists, and it never runs on Neon.
+
+## Deploying to Vercel
+
+Vercel runs the FastAPI app (`civ.api:app`, set in `pyproject.toml` under `[tool.vercel]`). Everything else lives elsewhere: the data is in Neon, **Cube has to be hosted somewhere Vercel can reach**, and the nightly sync and dashboard refresh run from cron on the machine that hosts Cube, not on Vercel.
+
+Set these in the Vercel project (Settings → Environment Variables). Never commit their values:
+
+| Variable | Value |
+|---|---|
+| `DATABASE_URL` | The Neon `production` connection string (direct, not pooled; see `.env.example`) |
+| `CUBE_URL` | The public HTTPS URL of the hosted Cube. **Not** `localhost`, and not a tailnet-only `ts.net` address: Vercel isn't on the tailnet |
+| `CUBEJS_API_SECRET` | The same private secret the hosted Cube uses. The app refuses to call a remote Cube with the dev default |
+| `OPENROUTER_API_KEY` | The team's OpenRouter key. Set a spending limit on it: every visitor's question spends it |
+| `CIV_MODEL` | The OpenRouter model id, e.g. the one in your `.env` |
+
+Not needed on Vercel: `SOCRATA_APP_TOKEN`, `CENSUS_API_KEY`, `CUBE_DB_*`, `TEST_DATABASE_URL`.
+
+What differs from running locally:
+
+- **Anyone with the URL can use it.** There's no login (ADR 0011): visitors can read every conversation and spend the OpenRouter budget. Turn on Deployment Protection in the Vercel project settings before sharing a link.
+- **"Open PDF" links return 404.** The PDFs aren't in git (issue #2). Cited passages still show, because their text is in Neon.
+- **The first search after a cold start is slow.** The embedding model (~70 MB) downloads to `/tmp` on each new instance.
+- **Long requests:** answers and dashboard builds can take 30+ seconds. Check the function timeout with `vercel inspect <deployment-url> --json` (`timeout`). If it's too short, add a `functions` entry for `civ/api.py` with `maxDuration` in `vercel.json`.
 
 ## Test
 

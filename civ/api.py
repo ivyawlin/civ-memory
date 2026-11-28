@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import agent, config, conversations
+from . import agent, config, conversations, cube, dashboards
 
 app = FastAPI(title="Civ Memory")
 WEB = config.REPO_ROOT / "web"
@@ -26,12 +26,23 @@ class Rename(BaseModel):
     title: str
 
 
+class BuildDashboard(BaseModel):
+    conversation_id: str
+    offer_id: str
+
+
 def _connect():
     return psycopg.connect(config.DATABASE_URL)
 
 
 @app.get("/")
 def index():
+    return FileResponse(WEB / "index.html")
+
+
+@app.get("/d/{dashboard_id}")
+def dashboard_page(dashboard_id: str):
+    """A dashboard's own URL. The same page renders it; the data comes from /api/dashboards."""
     return FileResponse(WEB / "index.html")
 
 
@@ -89,6 +100,64 @@ def delete_conversation(conversation_id: str):
     return {"ok": True}
 
 
+@app.get("/api/dashboards")
+def list_dashboards():
+    with _connect() as conn:
+        return dashboards.list_all(conn)
+
+
+@app.post("/api/dashboards")
+def build_dashboard(body: BuildDashboard):
+    """Build the dashboard the agent offered in a conversation. Idempotent per offer: a double
+    click or a retry after success returns the existing dashboard without another model call.
+    The connection is not held open during the (slow) drafting call."""
+    with _connect() as conn:
+        existing = dashboards.by_offer(conn, body.offer_id)
+        if existing:
+            return {"id": existing, "draft_problems": []}
+        offer = conversations.find_offer(conn, body.conversation_id, body.offer_id)
+        if not offer:
+            raise HTTPException(404, "offer not found in this conversation")
+        history = conversations.history(conn, body.conversation_id)
+    try:
+        raw = dashboards.draft(offer["issue_title"], history)
+    except RuntimeError as e:  # model not configured
+        raise HTTPException(503, str(e))
+    except ValueError as e:    # unparseable draft; the UI offers a retry
+        raise HTTPException(502, f"couldn't draft the dashboard: {e}")
+    components, problems = dashboards.validate_draft(raw, set(cube.meta()))
+    with _connect() as conn:
+        dashboard_id = dashboards.create(conn, offer, body.conversation_id, components, problems)
+    return {"id": dashboard_id, "draft_problems": problems}
+
+
+@app.get("/api/dashboards/{dashboard_id}")
+def get_dashboard(dashboard_id: str):
+    with _connect() as conn:
+        dash = dashboards.get(conn, dashboard_id)
+    if not dash:
+        raise HTTPException(404, "dashboard not found")
+    return dash
+
+
+@app.delete("/api/dashboards/{dashboard_id}")
+def delete_dashboard(dashboard_id: str):
+    with _connect() as conn:
+        if not dashboards.delete(conn, dashboard_id):
+            raise HTTPException(404, "dashboard not found")
+    return {"ok": True}
+
+
+@app.post("/api/components/{component_id}/refresh")
+def refresh_component(component_id: int):
+    """Re-run one Component now. A failed refresh is saved and returned (latest.ok = false),
+    not raised, so the UI can show it next to the last good snapshot."""
+    comp = dashboards.refresh(component_id)
+    if not comp:
+        raise HTTPException(404, "component not found")
+    return comp
+
+
 @app.get("/api/chunk/{chunk_id}")
 def chunk(chunk_id: int):
     """The cited chunk plus its whole page, so the UI can show the passage in context."""
@@ -115,4 +184,6 @@ def pdf(slug: str):
     path = (config.REPO_ROOT / row[0]).resolve()
     if config.PDF_DIR.resolve() not in path.parents:
         raise HTTPException(403, "outside document store")
+    if not path.is_file():  # PDFs aren't in git, so deployments (e.g. Vercel) don't have them (issue #2)
+        raise HTTPException(404, "PDF not available on this server; the cited text is still shown in the app")
     return FileResponse(path, media_type="application/pdf")

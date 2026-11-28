@@ -24,6 +24,10 @@ dev = [
     "pyyaml>=6.0.4",
 ]
 
+# Vercel: the FastAPI app is not in a file Vercel auto-detects (app.py, main.py, ...), so name it.
+[tool.vercel]
+entrypoint = "civ.api:app"
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]

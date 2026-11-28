@@ -52,7 +52,7 @@ jobs:
 
       - name: Apply schema
         # docker-entrypoint-initdb.d is not available for service containers; apply it directly.
-        run: psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f db/init/001_core.sql
+        run: for f in db/init/*.sql; do psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f "$f"; done
 
       - name: Run tests
         run: uv run pytest -q
