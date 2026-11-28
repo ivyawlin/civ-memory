@@ -6,7 +6,9 @@ services:
       POSTGRES_USER: civ
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-civ}
     ports:
-      - "5433:5432" # 5433 to avoid clashing with a local Postgres
+      # 127.0.0.1: reachable only from this machine. Docker-published ports bypass the host firewall,
+      # so a bare "5433:5432" would expose this password-"civ" database to anyone on the same Wi-Fi.
+      - "127.0.0.1:5433:5432" # 5433 to avoid clashing with a local Postgres
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./db/init:/docker-entrypoint-initdb.d:ro # runs only on first start (empty volume)
@@ -17,8 +19,9 @@ services:
 
   cube:
     image: cubejs/cube:v1.7.50 # v1.7+ runs multi-fact views (Tesseract planner) by default
+    restart: unless-stopped # back up after a reboot or Docker restart (the app is hosted from this Mac)
     ports:
-      - "4000:4000"
+      - "127.0.0.1:4000:4000" # dev mode below has no auth; never expose this port
     environment:
       # Defaults to the local postgres service. Set CUBE_DB_* in .env to point Cube at Neon
       # (CUBE_DB_SSL=true); keep them matching DATABASE_URL so Cube and the app see the same data.
@@ -41,7 +44,7 @@ services:
   gotenberg:
     image: gotenberg/gotenberg:8.17.3
     ports:
-      - "3001:3000"
+      - "127.0.0.1:3001:3000" # a headless browser that fetches any URL; localhost only
 
 volumes:
   pgdata:
