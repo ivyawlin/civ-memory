@@ -83,3 +83,15 @@ def rename(conn, conversation_id: str, title: str) -> bool:
 
 def delete(conn, conversation_id: str) -> bool:
     return conn.execute("DELETE FROM conversations WHERE id = %s", (conversation_id,)).rowcount == 1
+
+
+def find_offer(conn, conversation_id: str, offer_id: str) -> Optional[dict]:
+    """A dashboard offer the agent made in this conversation (an assistant message's
+    result.offers), or None. Building a dashboard requires one, so the button can't be forged
+    for a conversation that never offered it."""
+    row = conn.execute("""
+        SELECT o FROM messages m, jsonb_array_elements(m.result -> 'offers') o
+        WHERE m.conversation_id = %s AND m.role = 'assistant' AND o ->> 'offer_id' = %s
+        LIMIT 1
+    """, (conversation_id, offer_id)).fetchone()
+    return row[0] if row else None

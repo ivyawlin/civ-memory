@@ -62,7 +62,7 @@ Key settings in `.env`:
 | `SOCRATA_APP_TOKEN` | Optional; avoids NYC Open Data rate limits |
 | `CENSUS_API_KEY` | Population, for per-capita rates |
 
-The schema is in `db/init/001_core.sql`. Docker applies it automatically when its volume is empty. Apply it by hand to any other database. Schema migrations are tracked in issue #6.
+The schema is in `db/init/` (`001_core.sql`, `002_dashboards.sql`). Docker applies it automatically when its volume is empty. Apply it by hand to any other database. Schema migrations are tracked in issue #6.
 
 ## Load data
 
@@ -85,6 +85,18 @@ uv run uvicorn civ.api:app --reload --port 8000    # UI and API at http://localh
 ```
 
 The Cube playground at http://localhost:4000 lets you browse every metric and the SQL Cube generates for it.
+
+## Dashboards
+
+When a question is about an ongoing issue, the agent offers to build a dashboard for it. Clicking the button turns the conversation into components: verified metrics (charted), standing questions answered from recent documents, and a list of key players to contact. Each dashboard has its own URL (`/d/<id>`) and is listed in the sidebar.
+
+Refresh every dashboard once a night with cron (`crontab -e`). Run the sync first so the metrics are current:
+
+```cron
+0 3 * * * cd /path/to/civ-memory && uv run python -m civ.sync && uv run python -m civ.dashboards refresh >> dashboards.log 2>&1
+```
+
+Each refresh saves a snapshot per component. A failed refresh is shown on its card next to the last good result. The tables are in `db/init/002_dashboards.sql`. Apply that file by hand to an existing database: it doesn't run automatically when the Docker volume already exists, and it never runs on Neon.
 
 ## Test
 
