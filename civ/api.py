@@ -184,4 +184,6 @@ def pdf(slug: str):
     path = (config.REPO_ROOT / row[0]).resolve()
     if config.PDF_DIR.resolve() not in path.parents:
         raise HTTPException(403, "outside document store")
+    if not path.is_file():  # PDFs aren't in git, so deployments (e.g. Vercel) don't have them (issue #2)
+        raise HTTPException(404, "PDF not available on this server; the cited text is still shown in the app")
     return FileResponse(path, media_type="application/pdf")

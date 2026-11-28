@@ -9,7 +9,15 @@ import requests
 from . import config
 
 
+def _is_local(url: str) -> bool:
+    from urllib.parse import urlparse
+    return urlparse(url).hostname in ("localhost", "127.0.0.1", "::1", "cube")
+
+
 def _headers() -> dict:
+    if config.CUBEJS_API_SECRET == config.DEV_CUBE_SECRET and not _is_local(config.CUBE_URL):
+        # The default secret is published in this repo: anyone could sign tokens for a remote Cube.
+        raise RuntimeError("CUBEJS_API_SECRET must be set to a private value when CUBE_URL is not local.")
     now = int(time.time())
     token = jwt.encode({"iat": now, "exp": now + 600}, config.CUBEJS_API_SECRET, algorithm="HS256")
     return {"Authorization": token, "Content-Type": "application/json"}

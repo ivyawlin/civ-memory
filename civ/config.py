@@ -12,7 +12,8 @@ except ImportError:
 DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://civ:civ@localhost:5433/civ_memory")
 CUBE_URL = os.environ.get("CUBE_URL", "http://localhost:4000")
 GOTENBERG_URL = os.environ.get("GOTENBERG_URL", "http://localhost:3001")
-CUBEJS_API_SECRET = os.environ.get("CUBEJS_API_SECRET", "dev-only-secret-change-me-0123456789abcdef")
+DEV_CUBE_SECRET = "dev-only-secret-change-me-0123456789abcdef"  # local Docker only; refused for a remote Cube
+CUBEJS_API_SECRET = os.environ.get("CUBEJS_API_SECRET", DEV_CUBE_SECRET)
 SOCRATA_APP_TOKEN = os.environ.get("SOCRATA_APP_TOKEN") or None
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY") or None
 CIV_MODEL = os.environ.get("CIV_MODEL") or None  # required; no default so nothing spends money silently

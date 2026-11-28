@@ -122,3 +122,15 @@ def test_datasets_for_sql_reads_source_tables():
 def test_parse_acs_moe_sentinels(raw, expected):
     from civ.census import parse_moe
     assert parse_moe(raw) == expected
+
+
+def test_remote_cube_refuses_the_published_dev_secret(monkeypatch):
+    from civ import config, cube
+    monkeypatch.setattr(config, "CUBEJS_API_SECRET", config.DEV_CUBE_SECRET)
+    monkeypatch.setattr(config, "CUBE_URL", "http://localhost:4000")
+    assert "Authorization" in cube._headers()          # local Docker Cube: the dev secret is fine
+    monkeypatch.setattr(config, "CUBE_URL", "https://cube.example.com")
+    with pytest.raises(RuntimeError, match="CUBEJS_API_SECRET"):
+        cube._headers()
+    monkeypatch.setattr(config, "CUBEJS_API_SECRET", "a-private-secret")
+    assert "Authorization" in cube._headers()
