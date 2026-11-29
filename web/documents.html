@@ -59,7 +59,7 @@ async function refresh() {
         };
         item.append(approve);
       }
-      if (reviewer && doc.slug.startsWith('upload-')) {
+      if (doc.can_delete) {
         const remove = document.createElement('button'); remove.textContent = 'Delete'; remove.style.marginLeft = '12px';
         remove.onclick = async () => {
           if (!confirm(`Permanently delete "${doc.title}" and its document data? This cannot be undone.`)) return;

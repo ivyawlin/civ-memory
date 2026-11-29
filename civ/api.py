@@ -3,6 +3,7 @@
     uv run uvicorn civ.api:app --reload --port 8000   # then open http://localhost:8000
 """
 from typing import Optional
+from urllib.parse import urlsplit
 
 import psycopg
 from fastapi import FastAPI, HTTPException, Request
@@ -59,10 +60,12 @@ def list_documents(request: Request):
     owner = browser_identity.existing(request)
     reviewer = _reviewer_access(request)
     with _connect() as conn:
-        rows = conn.execute("""SELECT slug, title, page_count, ingested_at, review_status FROM documents
+        rows = conn.execute("""SELECT slug, title, page_count, ingested_at, review_status, owner_hash, pdf_path FROM documents
             WHERE review_status IN ('legacy', 'approved') OR (review_status = 'pending' AND (owner_hash = %s OR %s))
             ORDER BY ingested_at DESC""", (owner, reviewer)).fetchall()
-    return [dict(zip(("slug", "title", "page_count", "ingested_at", "review_status"), row)) for row in rows]
+    return [dict(zip(("slug", "title", "page_count", "ingested_at", "review_status"), row[:5]),
+                 can_delete=bool(owner and row[5] == owner and row[6].startswith("blob:documents/upload-")))
+            for row in rows]
 
 
 @app.get("/auth/github/login")
@@ -96,14 +99,16 @@ def approve_document(slug: str, request: Request):
 
 @app.delete("/api/documents/{slug}")
 def delete_uploaded_document(slug: str, request: Request):
-    """Only reviewers can remove uploaded PDFs; legacy local files are excluded."""
-    review_auth.check_origin(request)
-    review_auth.reviewer(request)
+    """The browser that uploaded a PDF can delete it, regardless of review status."""
+    origin = urlsplit(request.headers.get("origin", ""))
+    if origin.netloc != request.url.netloc or origin.scheme != request.url.scheme or origin.path or origin.query or origin.fragment:
+        raise HTTPException(403, "Invalid request origin.")
+    owner = _owner(request)
     from vercel.blob import sync as blob
 
     with _connect() as conn:
         row = conn.execute(
-            "SELECT id, pdf_path FROM documents WHERE slug = %s FOR UPDATE", (slug,)
+            "SELECT id, pdf_path FROM documents WHERE slug = %s AND owner_hash = %s FOR UPDATE", (slug, owner)
         ).fetchone()
         if not row:
             raise HTTPException(404, "Document not found.")
