@@ -102,6 +102,21 @@ Each refresh saves a snapshot per component. A failed refresh is shown on its ca
 
 Vercel runs the FastAPI app (`civ.api:app`, set in `pyproject.toml` under `[tool.vercel]`). Everything else lives elsewhere: the data is in Neon, **Cube has to be hosted somewhere Vercel can reach**, and the nightly sync and dashboard refresh run from cron on the machine that hosts Cube, not on Vercel.
 
+Before deploying document review changes to an existing database, apply
+`db/migrations/003_document_review.sql`. Existing documents are marked `legacy`
+and remain searchable; this does not imply they have been reviewed. New uploads
+are `pending` and excluded from search until an authorized reviewer approves them.
+Reviewer access uses GitHub OAuth and an allowlist of GitHub numeric user IDs.
+Configure `REVIEW_GITHUB_CLIENT_ID`, `REVIEW_GITHUB_CLIENT_SECRET`,
+`REVIEW_SESSION_SECRET` (at least 32 random characters), `REVIEW_CALLBACK_URL`
+(the exact HTTPS URL ending `/auth/github/callback`), and
+`REVIEW_GITHUB_USER_IDS` (comma-separated numeric GitHub user IDs). Never commit
+their values. GitHub OAuth apps accept one callback URL; configure a separate OAuth
+app and corresponding variables for each deployment environment. The sign-in must
+start and finish on the hostname in that environment's callback URL. Set Preview
+to a stable branch hostname, not a unique per-deployment hostname. Restrict
+access to the preview using deployment protection.
+
 For document uploads, connect a **private Vercel Blob** store to the project. The
 Blob SDK uses the project's Blob credentials; do not commit credentials. The
 Documents page accepts text-based PDFs up to 4 MB, stores each with a unique

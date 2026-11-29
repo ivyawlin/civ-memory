@@ -1,9 +1,12 @@
 import pymupdf
 import pytest
+import jwt
+import time
 
 from civ.uploads import InvalidDocument, prepare_pdf
 from fastapi.testclient import TestClient
 from civ import api
+from civ import tools
 
 
 def make_pdf(text):
@@ -48,3 +51,40 @@ def test_upload_processes_pdf_and_reports_result(monkeypatch):
     response = TestClient(api.app).post("/api/documents?filename=report.pdf", content=make_pdf("Hello Queens"))
     assert response.status_code == 200
     assert response.json()["page_count"] == 1
+
+
+def test_search_excludes_pending_documents(monkeypatch):
+    monkeypatch.setattr(tools, "embed_query", lambda _: [0.0])
+    class Connection:
+        def execute(self, query, *args):
+            assert "d.review_status IN ('legacy', 'approved')" in query
+            return self
+        def fetchall(self):
+            return []
+    assert tools.search_documents(Connection(), "test") == {"passages": []}
+
+
+def test_approval_requires_authorized_session_and_same_origin(monkeypatch):
+    settings = {"REVIEW_GITHUB_CLIENT_ID": "client", "REVIEW_GITHUB_CLIENT_SECRET": "secret",
+                "REVIEW_SESSION_SECRET": "s" * 40, "REVIEW_CALLBACK_URL": "https://example.test/auth/github/callback",
+                "REVIEW_GITHUB_USER_IDS": "123"}
+    for key, value in settings.items():
+        monkeypatch.setenv(key, value)
+    client = TestClient(api.app, base_url="https://example.test")
+    assert client.post('/api/documents/upload-123/approve', headers={'Origin': 'https://example.test'}).status_code == 401
+    now = int(time.time())
+    unauthorized = jwt.encode({"sub": "999", "login": "other", "iat": now, "exp": now + 60, "aud": "civ-review"}, settings["REVIEW_SESSION_SECRET"], algorithm="HS256")
+    client.cookies.set("civ_review_session", unauthorized)
+    assert client.post('/api/documents/upload-123/approve', headers={'Origin': 'https://example.test'}).status_code == 403
+    authorized = jwt.encode({"sub": "123", "login": "reviewer", "iat": now, "exp": now + 60, "aud": "civ-review"}, settings["REVIEW_SESSION_SECRET"], algorithm="HS256")
+    client.cookies.set("civ_review_session", authorized)
+    assert client.post('/api/documents/upload-123/approve', headers={'Origin': 'https://attacker.test'}).status_code == 403
+
+
+def test_github_callback_rejects_missing_state(monkeypatch):
+    values = {"REVIEW_GITHUB_CLIENT_ID": "client", "REVIEW_GITHUB_CLIENT_SECRET": "secret",
+              "REVIEW_SESSION_SECRET": "s" * 40, "REVIEW_CALLBACK_URL": "https://example.test/auth/github/callback",
+              "REVIEW_GITHUB_USER_IDS": "123"}
+    for key, value in values.items(): monkeypatch.setenv(key, value)
+    client = TestClient(api.app, base_url="https://example.test")
+    assert client.get('/auth/github/callback?code=fake&state=fake').status_code == 400

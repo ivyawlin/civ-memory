@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import agent, config, conversations, cube, dashboards, uploads
+from . import agent, config, conversations, cube, dashboards, uploads, review_auth
 
 app = FastAPI(title="Civ Memory")
 WEB = config.REPO_ROOT / "web"
@@ -38,8 +38,37 @@ def _connect():
 @app.get("/api/documents")
 def list_documents():
     with _connect() as conn:
-        rows = conn.execute("SELECT slug, title, page_count, ingested_at FROM documents ORDER BY ingested_at DESC").fetchall()
-    return [dict(zip(("slug", "title", "page_count", "ingested_at"), row)) for row in rows]
+        rows = conn.execute("SELECT slug, title, page_count, ingested_at, review_status FROM documents ORDER BY ingested_at DESC").fetchall()
+    return [dict(zip(("slug", "title", "page_count", "ingested_at", "review_status"), row)) for row in rows]
+
+
+@app.get("/auth/github/login")
+def review_login():
+    return review_auth.begin()
+
+
+@app.get("/auth/github/callback")
+def review_callback(request: Request, code: str, state: str):
+    return review_auth.callback(request, code, state)
+
+
+@app.get("/api/reviewer")
+def current_reviewer(request: Request):
+    claims = review_auth.reviewer(request)
+    return {"login": claims["login"]}
+
+
+@app.post("/api/documents/{slug}/approve")
+def approve_document(slug: str, request: Request):
+    review_auth.check_origin(request)
+    claims = review_auth.reviewer(request)
+    with _connect() as conn:
+        row = conn.execute("""UPDATE documents SET review_status = 'approved', reviewed_by = %s, reviewed_at = now()
+                              WHERE slug = %s AND review_status = 'pending' RETURNING slug""",
+                           (claims['sub'], slug)).fetchone()
+    if not row:
+        raise HTTPException(404, "Pending document not found.")
+    return {"slug": slug, "review_status": "approved"}
 
 
 @app.post("/api/documents")

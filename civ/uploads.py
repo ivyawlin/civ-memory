@@ -39,8 +39,8 @@ def prepare_pdf(filename: str, contents: bytes) -> tuple[str, str, list[str]]:
 def save_document(conn, slug: str, title: str, pages: list[str], blob_path: str) -> int:
     """Save pages and their vectors together; the caller controls the transaction."""
     with conn.cursor() as cur:
-        cur.execute("""INSERT INTO documents (slug, kind, title, pdf_path, page_count)
-                       VALUES (%s, 'source', %s, %s, %s) RETURNING id""",
+        cur.execute("""INSERT INTO documents (slug, kind, title, pdf_path, page_count, review_status)
+                       VALUES (%s, 'source', %s, %s, %s, 'pending') RETURNING id""",
                     (slug, title, blob_path, len(pages)))
         document_id = cur.fetchone()[0]
         for page_no, text in enumerate(pages, start=1):

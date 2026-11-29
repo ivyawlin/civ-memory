@@ -130,6 +130,9 @@ CREATE TABLE documents (
     url          TEXT,                   -- original public source
     pdf_path     TEXT NOT NULL,          -- storage key; local path now, blob key later (issue #2)
     page_count   INT NOT NULL,
+    review_status TEXT NOT NULL DEFAULT 'legacy' CHECK (review_status IN ('legacy', 'pending', 'approved')),
+    reviewed_by TEXT,
+    reviewed_at TIMESTAMPTZ,
     ingested_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 

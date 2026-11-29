@@ -168,14 +168,14 @@ def search_documents(conn: psycopg.Connection, query: str, k: int = 6,
     published date, or the upload date when a document has none. The model never sets `since`;
     a dashboard's runner does (see civ/dashboards.py)."""
     vec = to_pgvector(embed_query(query))
-    where, params = "", [vec]
+    where, params = "WHERE d.review_status IN ('legacy', 'approved')", [vec]
     if since:
         # HNSW picks ~40 nearest candidates before applying WHERE, so a narrow date filter
         # would silently return fewer than k passages. Iterative scan keeps fetching until
         # k pass the filter. relaxed_order can return them slightly out of order, so the
         # outer query sorts again. Local to this transaction.
         conn.execute("SELECT set_config('hnsw.iterative_scan', 'relaxed_order', true)")
-        where = "WHERE COALESCE(d.published_date, d.ingested_at::date) >= %s"
+        where += " AND COALESCE(d.published_date, d.ingested_at::date) >= %s"
         params.append(since)
     rows = conn.execute(f"""
         WITH hits AS MATERIALIZED (
