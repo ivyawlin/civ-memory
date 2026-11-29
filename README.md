@@ -112,8 +112,10 @@ other browsers cannot list or fetch it (reviewers can inspect pending documents)
 Browser ownership is a cookie, not a user identity: clearing browser data or using
 a different browser loses access, and people sharing a browser share access. New
 conversations are private to their originating browser, while legacy conversations
-remain shared. Dashboards cannot currently be created from private conversations;
-this prevents unreviewed material from appearing on shared dashboards.
+remain shared. Apply `db/migrations/005_private_dashboards.sql` before deploying
+the dashboard changes. Dashboards created from browser-private conversations are also browser-private.
+Existing shared dashboards remain shared. Browser-private dashboards may use the
+same browser's pending documents, including during scheduled refreshes.
 Reviewer access uses GitHub OAuth and an allowlist of GitHub numeric user IDs.
 Configure `REVIEW_GITHUB_CLIENT_ID`, `REVIEW_GITHUB_CLIENT_SECRET`,
 `REVIEW_SESSION_SECRET` (at least 32 random characters), `REVIEW_CALLBACK_URL`

@@ -62,3 +62,24 @@ def test_pending_search_only_visible_to_uploader_until_approved(monkeypatch, tes
     finally:
         with psycopg.connect(test_db_url) as conn:
             conn.execute('DELETE FROM documents WHERE slug = %s', (slug,))
+
+
+def test_private_dashboard_rejects_other_browsers(test_db_url):
+    owner = TestClient(api.app, base_url='https://example.test')
+    other = TestClient(api.app, base_url='https://example.test')
+    owner.get('/'); other.get('/')
+    import hashlib
+    owner_hash = hashlib.sha256(owner.cookies.get(browser_identity.COOKIE).encode('ascii')).hexdigest()
+    with psycopg.connect(test_db_url) as conn:
+        dashboard_id = conn.execute("INSERT INTO dashboards (issue_title, owner_hash) VALUES ('private test', %s) RETURNING id", (owner_hash,)).fetchone()[0]
+        component_id = conn.execute("""INSERT INTO dashboard_components (dashboard_id, position, kind, title, spec, layout)
+            VALUES (%s, 0, 'prompt', 'private', '{}'::jsonb, '{}'::jsonb) RETURNING id""", (dashboard_id,)).fetchone()[0]
+    try:
+        assert owner.get('/api/dashboards/' + dashboard_id).status_code == 200
+        assert dashboard_id not in [d['id'] for d in other.get('/api/dashboards').json()]
+        assert other.get('/api/dashboards/' + dashboard_id).status_code == 404
+        assert other.delete('/api/dashboards/' + dashboard_id).status_code == 404
+        assert other.post(f'/api/components/{component_id}/refresh').status_code == 404
+    finally:
+        with psycopg.connect(test_db_url) as conn:
+            conn.execute('DELETE FROM dashboards WHERE id = %s', (dashboard_id,))

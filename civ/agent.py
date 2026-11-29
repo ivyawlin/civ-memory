@@ -126,21 +126,22 @@ def ask(question: str, history: Optional[List[dict]] = None, owner_hash: Optiona
             return tools.search_documents(conn, **args, owner_hash=owner_hash)
         return _run_tool(conn, name, args)
     system = SYSTEM + "\nDocuments marked pending are the current browser's own unreviewed uploads. Clearly identify them as unreviewed, not verified, whenever citing them."
-    schemas = tools.TOOL_SCHEMAS if owner_hash else tools.TOOL_SCHEMAS + [OFFER_DASHBOARD]
-    return run(system, question, history, schemas, run_tool)
+    return run(system, question, history, tools.TOOL_SCHEMAS + [OFFER_DASHBOARD], run_tool)
 
 
-def answer_component(question: str, issue_title: str, since: Optional[date], today: date) -> dict:
+def answer_component(question: str, issue_title: str, since: Optional[date], today: date, owner_hash: Optional[str] = None) -> dict:
     """Refresh one Prompt Component. The model gets document search only, and `since` is applied
     to every search here, so the model can't widen the Component's time window."""
     window = f"documents dated {since.isoformat()} or later" if since else "no time limit"
     system = COMPONENT_SYSTEM.format(issue_title=issue_title, window=window, today=today.isoformat())
+    if owner_hash:
+        system += "\nDocuments marked pending are this dashboard owner's unreviewed uploads. Clearly identify them as unreviewed, not verified, whenever citing them."
     search = [s for s in tools.TOOL_SCHEMAS if s["function"]["name"] == "search_documents"]
 
     def run_tool(conn, name, args):
         if name != "search_documents":
             raise ValueError(f"Unknown tool {name}")
-        return tools.search_documents(conn, query=args["query"], k=args.get("k", 6), since=since)
+        return tools.search_documents(conn, query=args["query"], k=args.get("k", 6), since=since, owner_hash=owner_hash)
 
     return run(system, question, None, search, run_tool)
 

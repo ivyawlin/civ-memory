@@ -198,9 +198,9 @@ def delete_conversation(conversation_id: str, request: Request):
 
 
 @app.get("/api/dashboards")
-def list_dashboards():
+def list_dashboards(request: Request):
     with _connect() as conn:
-        return dashboards.list_all(conn)
+        return dashboards.list_all(conn, owner_hash=browser_identity.existing(request))
 
 
 @app.post("/api/dashboards")
@@ -212,8 +212,6 @@ def build_dashboard(body: BuildDashboard, request: Request):
         access = _conversation_access(conn, body.conversation_id, browser_identity.existing(request))
         if not access:
             raise HTTPException(404, "conversation not found")
-        if access[0] is not None:
-            raise HTTPException(403, "Dashboards cannot be built from private conversations yet.")
         existing = dashboards.by_offer(conn, body.offer_id)
         if existing:
             return {"id": existing, "draft_problems": []}
@@ -229,34 +227,44 @@ def build_dashboard(body: BuildDashboard, request: Request):
         raise HTTPException(502, f"couldn't draft the dashboard: {e}")
     components, problems = dashboards.validate_draft(raw, set(cube.meta()))
     with _connect() as conn:
-        dashboard_id = dashboards.create(conn, offer, body.conversation_id, components, problems)
+        dashboard_id = dashboards.create(conn, offer, body.conversation_id, components, problems, owner_hash=access[0])
     return {"id": dashboard_id, "draft_problems": problems}
 
 
 @app.get("/api/dashboards/{dashboard_id}")
-def get_dashboard(dashboard_id: str):
+def get_dashboard(dashboard_id: str, request: Request):
     with _connect() as conn:
-        dash = dashboards.get(conn, dashboard_id)
+        allowed = conn.execute("SELECT 1 FROM dashboards WHERE id = %s AND (owner_hash IS NULL OR owner_hash = %s)", (dashboard_id, browser_identity.existing(request))).fetchone()
+        dash = dashboards.get(conn, dashboard_id) if allowed else None
     if not dash:
         raise HTTPException(404, "dashboard not found")
+    for component in dash['components']:
+        component.pop('owner_hash', None)
     return dash
 
 
 @app.delete("/api/dashboards/{dashboard_id}")
-def delete_dashboard(dashboard_id: str):
+def delete_dashboard(dashboard_id: str, request: Request):
     with _connect() as conn:
-        if not dashboards.delete(conn, dashboard_id):
+        allowed = conn.execute("SELECT 1 FROM dashboards WHERE id = %s AND (owner_hash IS NULL OR owner_hash = %s)", (dashboard_id, browser_identity.existing(request))).fetchone()
+        if not allowed or not dashboards.delete(conn, dashboard_id):
             raise HTTPException(404, "dashboard not found")
     return {"ok": True}
 
 
 @app.post("/api/components/{component_id}/refresh")
-def refresh_component(component_id: int):
+def refresh_component(component_id: int, request: Request):
     """Re-run one Component now. A failed refresh is saved and returned (latest.ok = false),
     not raised, so the UI can show it next to the last good snapshot."""
+    with _connect() as conn:
+        allowed = conn.execute("""SELECT 1 FROM dashboard_components c JOIN dashboards d ON d.id = c.dashboard_id
+            WHERE c.id = %s AND (d.owner_hash IS NULL OR d.owner_hash = %s)""", (component_id, browser_identity.existing(request))).fetchone()
+    if not allowed:
+        raise HTTPException(404, "component not found")
     comp = dashboards.refresh(component_id)
     if not comp:
         raise HTTPException(404, "component not found")
+    comp.pop('owner_hash', None)
     return comp
 
 
