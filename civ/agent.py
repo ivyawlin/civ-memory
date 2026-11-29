@@ -118,10 +118,16 @@ def _run_tool(conn, name: str, args: dict) -> Dict[str, Any]:
     raise ValueError(f"Unknown tool {name}")
 
 
-def ask(question: str, history: Optional[List[dict]] = None) -> dict:
+def ask(question: str, history: Optional[List[dict]] = None, owner_hash: Optional[str] = None) -> dict:
     """Answer `question`. `history` holds earlier turns as [{"role": "user"|"assistant",
     "content": str}]; only their text is replayed (earlier tool results are not)."""
-    return run(SYSTEM, question, history, tools.TOOL_SCHEMAS + [OFFER_DASHBOARD], _run_tool)
+    def run_tool(conn, name, args):
+        if name == "search_documents":
+            return tools.search_documents(conn, **args, owner_hash=owner_hash)
+        return _run_tool(conn, name, args)
+    system = SYSTEM + "\nDocuments marked pending are the current browser's own unreviewed uploads. Clearly identify them as unreviewed, not verified, whenever citing them."
+    schemas = tools.TOOL_SCHEMAS if owner_hash else tools.TOOL_SCHEMAS + [OFFER_DASHBOARD]
+    return run(system, question, history, schemas, run_tool)
 
 
 def answer_component(question: str, issue_title: str, since: Optional[date], today: date) -> dict:

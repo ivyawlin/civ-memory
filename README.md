@@ -106,6 +106,14 @@ Before deploying document review changes to an existing database, apply
 `db/migrations/003_document_review.sql`. Existing documents are marked `legacy`
 and remain searchable; this does not imply they have been reviewed. New uploads
 are `pending` and excluded from search until an authorized reviewer approves them.
+Apply `db/migrations/004_browser_ownership.sql` before deploying the browser-ownership
+changes. A pending upload is also searchable by the browser that uploaded it;
+other browsers cannot list or fetch it (reviewers can inspect pending documents).
+Browser ownership is a cookie, not a user identity: clearing browser data or using
+a different browser loses access, and people sharing a browser share access. New
+conversations are private to their originating browser, while legacy conversations
+remain shared. Dashboards cannot currently be created from private conversations;
+this prevents unreviewed material from appearing on shared dashboards.
 Reviewer access uses GitHub OAuth and an allowlist of GitHub numeric user IDs.
 Configure `REVIEW_GITHUB_CLIENT_ID`, `REVIEW_GITHUB_CLIENT_SECRET`,
 `REVIEW_SESSION_SECRET` (at least 32 random characters), `REVIEW_CALLBACK_URL`

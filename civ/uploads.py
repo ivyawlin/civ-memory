@@ -36,12 +36,12 @@ def prepare_pdf(filename: str, contents: bytes) -> tuple[str, str, list[str]]:
     return f"upload-{uuid4().hex}", title, pages
 
 
-def save_document(conn, slug: str, title: str, pages: list[str], blob_path: str) -> int:
+def save_document(conn, slug: str, title: str, pages: list[str], blob_path: str, owner_hash: str) -> int:
     """Save pages and their vectors together; the caller controls the transaction."""
     with conn.cursor() as cur:
-        cur.execute("""INSERT INTO documents (slug, kind, title, pdf_path, page_count, review_status)
-                       VALUES (%s, 'source', %s, %s, %s, 'pending') RETURNING id""",
-                    (slug, title, blob_path, len(pages)))
+        cur.execute("""INSERT INTO documents (slug, kind, title, pdf_path, page_count, review_status, owner_hash)
+                       VALUES (%s, 'source', %s, %s, %s, 'pending', %s) RETURNING id""",
+                    (slug, title, blob_path, len(pages), owner_hash))
         document_id = cur.fetchone()[0]
         for page_no, text in enumerate(pages, start=1):
             cur.execute("INSERT INTO document_pages (document_id, page_no, text) VALUES (%s, %s, %s)",

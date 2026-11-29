@@ -1,0 +1,2 @@
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS owner_hash TEXT;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS owner_hash TEXT;

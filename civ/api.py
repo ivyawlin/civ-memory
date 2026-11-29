@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import agent, config, conversations, cube, dashboards, uploads, review_auth
+from . import agent, config, conversations, cube, dashboards, uploads, review_auth, browser_identity
 
 app = FastAPI(title="Civ Memory")
 WEB = config.REPO_ROOT / "web"
@@ -35,10 +35,33 @@ def _connect():
     return psycopg.connect(config.DATABASE_URL)
 
 
+def _reviewer_access(request):
+    try:
+        review_auth.reviewer(request)
+        return True
+    except HTTPException:
+        return False
+
+
+def _owner(request):
+    owner = browser_identity.existing(request)
+    if not owner:
+        raise HTTPException(401, "Please refresh the page to start a browser session.")
+    return owner
+
+
+def _conversation_access(conn, conversation_id, owner):
+    return conn.execute("SELECT owner_hash FROM conversations WHERE id = %s AND (owner_hash IS NULL OR owner_hash = %s)", (conversation_id, owner)).fetchone()
+
+
 @app.get("/api/documents")
-def list_documents():
+def list_documents(request: Request):
+    owner = browser_identity.existing(request)
+    reviewer = _reviewer_access(request)
     with _connect() as conn:
-        rows = conn.execute("SELECT slug, title, page_count, ingested_at, review_status FROM documents ORDER BY ingested_at DESC").fetchall()
+        rows = conn.execute("""SELECT slug, title, page_count, ingested_at, review_status FROM documents
+            WHERE review_status IN ('legacy', 'approved') OR (review_status = 'pending' AND (owner_hash = %s OR %s))
+            ORDER BY ingested_at DESC""", (owner, reviewer)).fetchall()
     return [dict(zip(("slug", "title", "page_count", "ingested_at", "review_status"), row)) for row in rows]
 
 
@@ -75,6 +98,7 @@ def approve_document(slug: str, request: Request):
 async def upload_document(request: Request, filename: str):
     from starlette.concurrency import run_in_threadpool
 
+    owner = _owner(request)
     contents = await request.body()
     if len(contents) > 4 * 1024 * 1024:
         raise HTTPException(413, "PDF must be 4 MB or smaller.")
@@ -82,17 +106,17 @@ async def upload_document(request: Request, filename: str):
         slug, title, pages = uploads.prepare_pdf(filename, contents)
     except uploads.InvalidDocument as exc:
         raise HTTPException(400, str(exc)) from exc
-    return await run_in_threadpool(_store_upload, slug, title, pages, contents)
+    return await run_in_threadpool(_store_upload, slug, title, pages, contents, owner)
 
 
-def _store_upload(slug, title, pages, contents):
+def _store_upload(slug, title, pages, contents, owner):
     from vercel.blob import sync as blob
 
     path = f"documents/{slug}.pdf"
     blob.put_blob(path, contents, access="private", content_type="application/pdf")
     try:
         with _connect() as conn:
-            uploads.save_document(conn, slug, title, pages, f"blob:{path}")
+            uploads.save_document(conn, slug, title, pages, f"blob:{path}", owner)
     except Exception:
         blob.delete_blob(path)
         raise
@@ -100,13 +124,13 @@ def _store_upload(slug, title, pages, contents):
 
 
 @app.get("/")
-def index():
-    return FileResponse(WEB / "index.html")
+def index(request: Request):
+    return browser_identity.page(request, FileResponse(WEB / "index.html"))
 
 
 @app.get("/documents")
-def documents_page():
-    return FileResponse(WEB / "documents.html")
+def documents_page(request: Request):
+    return browser_identity.page(request, FileResponse(WEB / "documents.html"))
 
 
 @app.get("/d/{dashboard_id}")
@@ -116,55 +140,59 @@ def dashboard_page(dashboard_id: str):
 
 
 @app.post("/api/ask")
-def ask(q: Question):
+def ask(q: Question, request: Request):
     """Answer a question and save the turn. History comes from the database, not the client.
     The connection is not held open during the (slow) agent call."""
     question = q.question.strip()
     if not question:
         raise HTTPException(422, "question is empty")
+    owner = _owner(request)
     history = []
+    can_search_pending = True
     if q.conversation_id:
         with _connect() as conn:
-            if not conversations.exists(conn, q.conversation_id):
+            access = _conversation_access(conn, q.conversation_id, owner)
+            if not access:
                 raise HTTPException(404, "conversation not found")
+            can_search_pending = access[0] is not None
             history = conversations.history(conn, q.conversation_id)
     try:
-        result = agent.ask(question, history)
+        result = agent.ask(question, history, owner_hash=owner if can_search_pending else None)
     except RuntimeError as e:
         raise HTTPException(503, str(e))
     with _connect() as conn:
-        conversation_id = q.conversation_id or conversations.create(conn, question)
+        conversation_id = q.conversation_id or conversations.create(conn, question, owner_hash=owner)
         conversations.append_turn(conn, conversation_id, question, result)
     return {**result, "conversation_id": conversation_id}
 
 
 @app.get("/api/conversations")
-def list_conversations():
+def list_conversations(request: Request):
     with _connect() as conn:
-        return conversations.list_all(conn)
+        return conversations.list_all(conn, owner_hash=browser_identity.existing(request))
 
 
 @app.get("/api/conversations/{conversation_id}")
-def get_conversation(conversation_id: str):
+def get_conversation(conversation_id: str, request: Request):
     with _connect() as conn:
-        convo = conversations.get(conn, conversation_id)
+        convo = conversations.get(conn, conversation_id) if _conversation_access(conn, conversation_id, browser_identity.existing(request)) else None
     if not convo:
         raise HTTPException(404, "conversation not found")
     return convo
 
 
 @app.patch("/api/conversations/{conversation_id}")
-def rename_conversation(conversation_id: str, body: Rename):
+def rename_conversation(conversation_id: str, body: Rename, request: Request):
     with _connect() as conn:
-        if not conversations.rename(conn, conversation_id, body.title):
+        if not _conversation_access(conn, conversation_id, browser_identity.existing(request)) or not conversations.rename(conn, conversation_id, body.title):
             raise HTTPException(404, "conversation not found")
     return {"ok": True}
 
 
 @app.delete("/api/conversations/{conversation_id}")
-def delete_conversation(conversation_id: str):
+def delete_conversation(conversation_id: str, request: Request):
     with _connect() as conn:
-        if not conversations.delete(conn, conversation_id):
+        if not _conversation_access(conn, conversation_id, browser_identity.existing(request)) or not conversations.delete(conn, conversation_id):
             raise HTTPException(404, "conversation not found")
     return {"ok": True}
 
@@ -176,11 +204,16 @@ def list_dashboards():
 
 
 @app.post("/api/dashboards")
-def build_dashboard(body: BuildDashboard):
+def build_dashboard(body: BuildDashboard, request: Request):
     """Build the dashboard the agent offered in a conversation. Idempotent per offer: a double
     click or a retry after success returns the existing dashboard without another model call.
     The connection is not held open during the (slow) drafting call."""
     with _connect() as conn:
+        access = _conversation_access(conn, body.conversation_id, browser_identity.existing(request))
+        if not access:
+            raise HTTPException(404, "conversation not found")
+        if access[0] is not None:
+            raise HTTPException(403, "Dashboards cannot be built from private conversations yet.")
         existing = dashboards.by_offer(conn, body.offer_id)
         if existing:
             return {"id": existing, "draft_problems": []}
@@ -228,7 +261,7 @@ def refresh_component(component_id: int):
 
 
 @app.get("/api/chunk/{chunk_id}")
-def chunk(chunk_id: int):
+def chunk(chunk_id: int, request: Request):
     """The cited chunk plus its whole page, so the UI can show the passage in context."""
     with _connect() as conn:
         row = conn.execute("""
@@ -236,8 +269,9 @@ def chunk(chunk_id: int):
             FROM chunks c
             JOIN documents d ON d.id = c.document_id
             JOIN document_pages p ON p.document_id = c.document_id AND p.page_no = c.page_no
-            WHERE c.id = %s
-        """, (chunk_id,)).fetchone()
+            WHERE c.id = %s AND (d.review_status IN ('legacy', 'approved')
+                OR (d.review_status = 'pending' AND (d.owner_hash = %s OR %s)))
+        """, (chunk_id, browser_identity.existing(request), _reviewer_access(request))).fetchone()
     if not row:
         raise HTTPException(404, "chunk not found")
     keys = ["slug", "title", "url", "page_no", "char_start", "char_end", "page_text"]
@@ -245,9 +279,12 @@ def chunk(chunk_id: int):
 
 
 @app.get("/pdf/{slug}")
-def pdf(slug: str):
+def pdf(slug: str, request: Request):
     with _connect() as conn:
-        row = conn.execute("SELECT pdf_path FROM documents WHERE slug = %s", (slug,)).fetchone()
+        row = conn.execute("""SELECT pdf_path FROM documents WHERE slug = %s
+            AND (review_status IN ('legacy', 'approved') OR
+                 (review_status = 'pending' AND (owner_hash = %s OR %s)))""",
+            (slug, browser_identity.existing(request), _reviewer_access(request))).fetchone()
     if not row:
         raise HTTPException(404, "document not found")
     if row[0].startswith("blob:"):

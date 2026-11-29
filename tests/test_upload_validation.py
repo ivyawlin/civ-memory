@@ -37,18 +37,22 @@ def test_upload_rejects_bad_file_before_storage(monkeypatch):
     def must_not_store(*args):
         pytest.fail("invalid files must not be stored")
     monkeypatch.setattr(api, "_store_upload", must_not_store)
-    response = TestClient(api.app).post("/api/documents?filename=bad.pdf", content=b"invalid")
+    client = TestClient(api.app, base_url="https://example.test")
+    client.get('/documents')
+    response = client.post("/api/documents?filename=bad.pdf", content=b"invalid")
     assert response.status_code == 400
 
 
 def test_upload_processes_pdf_and_reports_result(monkeypatch):
-    def store(slug, title, pages, contents):
+    def store(slug, title, pages, contents, owner):
         assert slug.startswith("upload-")
         assert title == "report"
         assert "Hello Queens" in pages[0]
         return {"slug": slug, "title": title, "page_count": len(pages)}
     monkeypatch.setattr(api, "_store_upload", store)
-    response = TestClient(api.app).post("/api/documents?filename=report.pdf", content=make_pdf("Hello Queens"))
+    client = TestClient(api.app, base_url="https://example.test")
+    client.get('/documents')
+    response = client.post("/api/documents?filename=report.pdf", content=make_pdf("Hello Queens"))
     assert response.status_code == 200
     assert response.json()["page_count"] == 1
 
@@ -57,7 +61,7 @@ def test_search_excludes_pending_documents(monkeypatch):
     monkeypatch.setattr(tools, "embed_query", lambda _: [0.0])
     class Connection:
         def execute(self, query, *args):
-            assert "d.review_status IN ('legacy', 'approved')" in query
+            assert "d.review_status IN ('legacy', 'approved')" in query and "d.owner_hash = %s" in query
             return self
         def fetchall(self):
             return []

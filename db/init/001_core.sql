@@ -133,6 +133,7 @@ CREATE TABLE documents (
     review_status TEXT NOT NULL DEFAULT 'legacy' CHECK (review_status IN ('legacy', 'pending', 'approved')),
     reviewed_by TEXT,
     reviewed_at TIMESTAMPTZ,
+    owner_hash TEXT,
     ingested_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -191,6 +192,7 @@ CREATE INDEX ON tool_calls (question_id);
 CREATE TABLE conversations (
     id          TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
     title       TEXT NOT NULL,
+    owner_hash  TEXT,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
