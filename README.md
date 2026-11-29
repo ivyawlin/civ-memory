@@ -102,6 +102,15 @@ Each refresh saves a snapshot per component. A failed refresh is shown on its ca
 
 Vercel runs the FastAPI app (`civ.api:app`, set in `pyproject.toml` under `[tool.vercel]`). Everything else lives elsewhere: the data is in Neon, **Cube has to be hosted somewhere Vercel can reach**, and the nightly sync and dashboard refresh run from cron on the machine that hosts Cube, not on Vercel.
 
+For document uploads, connect a **private Vercel Blob** store to the project. The
+Blob SDK uses the project's Blob credentials; do not commit credentials. The
+Documents page accepts text-based PDFs up to 4 MB, stores each with a unique
+identifier, and synchronously extracts and embeds its pages before confirming
+success. Uploads therefore require the same embedding model to load successfully
+as document search does, and may exceed the function timeout for long files.
+Files already in the database keep their old local paths and need to be migrated
+separately before their PDF links work on Vercel. Deletion is not yet implemented.
+
 Set these in the Vercel project (Settings → Environment Variables). Never commit their values:
 
 | Variable | Value |
@@ -117,7 +126,7 @@ Not needed on Vercel: `SOCRATA_APP_TOKEN`, `CENSUS_API_KEY`, `CUBE_DB_*`, `TEST_
 What differs from running locally:
 
 - **Anyone with the URL can use it.** There's no login (ADR 0011): visitors can read every conversation and spend the OpenRouter budget. Turn on Deployment Protection in the Vercel project settings before sharing a link.
-- **"Open PDF" links return 404.** The PDFs aren't in git (issue #2). Cited passages still show, because their text is in Neon.
+- **Older "Open PDF" links may return 404.** Those PDFs aren't in git (issue #2); new uploads use private Blob storage. Cited passages still show because their text is in Neon.
 - **The first search after a cold start is slow.** The embedding model (~70 MB) downloads to `/tmp` on each new instance.
 - **Long requests:** answers and dashboard builds can take 30+ seconds. Check the function timeout with `vercel inspect <deployment-url> --json` (`timeout`). If it's too short, add a `functions` entry for `civ/api.py` with `maxDuration` in `vercel.json`.
 

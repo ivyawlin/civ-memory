@@ -5,12 +5,12 @@
 from typing import Optional
 
 import psycopg
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import agent, config, conversations, cube, dashboards
+from . import agent, config, conversations, cube, dashboards, uploads
 
 app = FastAPI(title="Civ Memory")
 WEB = config.REPO_ROOT / "web"
@@ -35,9 +35,49 @@ def _connect():
     return psycopg.connect(config.DATABASE_URL)
 
 
+@app.get("/api/documents")
+def list_documents():
+    with _connect() as conn:
+        rows = conn.execute("SELECT slug, title, page_count, ingested_at FROM documents ORDER BY ingested_at DESC").fetchall()
+    return [dict(zip(("slug", "title", "page_count", "ingested_at"), row)) for row in rows]
+
+
+@app.post("/api/documents")
+async def upload_document(request: Request, filename: str):
+    from starlette.concurrency import run_in_threadpool
+
+    contents = await request.body()
+    if len(contents) > 4 * 1024 * 1024:
+        raise HTTPException(413, "PDF must be 4 MB or smaller.")
+    try:
+        slug, title, pages = uploads.prepare_pdf(filename, contents)
+    except uploads.InvalidDocument as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return await run_in_threadpool(_store_upload, slug, title, pages, contents)
+
+
+def _store_upload(slug, title, pages, contents):
+    from vercel.blob import sync as blob
+
+    path = f"documents/{slug}.pdf"
+    blob.put_blob(path, contents, access="private", content_type="application/pdf")
+    try:
+        with _connect() as conn:
+            uploads.save_document(conn, slug, title, pages, f"blob:{path}")
+    except Exception:
+        blob.delete_blob(path)
+        raise
+    return {"slug": slug, "title": title, "page_count": len(pages)}
+
+
 @app.get("/")
 def index():
     return FileResponse(WEB / "index.html")
+
+
+@app.get("/documents")
+def documents_page():
+    return FileResponse(WEB / "documents.html")
 
 
 @app.get("/d/{dashboard_id}")
@@ -181,6 +221,10 @@ def pdf(slug: str):
         row = conn.execute("SELECT pdf_path FROM documents WHERE slug = %s", (slug,)).fetchone()
     if not row:
         raise HTTPException(404, "document not found")
+    if row[0].startswith("blob:"):
+        from vercel.blob import sync as blob
+        result = blob.get_blob(row[0][5:], access="private")
+        return Response(content=result.body, media_type="application/pdf")
     path = (config.REPO_ROOT / row[0]).resolve()
     if config.PDF_DIR.resolve() not in path.parents:
         raise HTTPException(403, "outside document store")

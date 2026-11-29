@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Documents · Civ Memory</title>
+  <style>
+    body { font: 16px system-ui, sans-serif; color: #222; background: #f6f6f4; margin: 0; }
+    main { max-width: 760px; margin: 40px auto; padding: 0 20px; }
+    a { color: #245b81; } .card { background: white; padding: 22px; border: 1px solid #ddd; border-radius: 12px; margin: 20px 0; }
+    button { background: #222; color: white; border: 0; border-radius: 6px; padding: 10px 16px; cursor: pointer; }
+    button:disabled { opacity: .5; } li { padding: 9px 0; border-bottom: 1px solid #eee; }
+    progress { width: 100%; margin-top: 12px; } #status { white-space: pre-wrap; }
+  </style>
+</head>
+<body><main>
+  <a href="/">← Back to chat</a>
+  <h1>Documents</h1>
+  <section class="card"><h2>Upload a PDF</h2>
+    <p>Text-based PDF only, up to 4 MB. Processing may take a few minutes.</p>
+    <form id="upload"><input id="file" type="file" accept="application/pdf,.pdf" required>
+      <button id="submit" type="submit">Upload</button></form>
+    <progress id="progress" hidden></progress><p id="status" role="status"></p>
+  </section>
+  <section class="card"><h2>All documents</h2><p id="list-status">Loading…</p><ul id="list"></ul></section>
+</main><script>
+const form = document.querySelector('#upload'), file = document.querySelector('#file');
+const status = document.querySelector('#status'), progress = document.querySelector('#progress');
+const button = document.querySelector('#submit'), list = document.querySelector('#list');
+async function refresh() {
+  const label = document.querySelector('#list-status');
+  try {
+    const response = await fetch('/api/documents');
+    if (!response.ok) throw new Error('Could not load documents.');
+    const docs = await response.json(); list.replaceChildren();
+    label.textContent = docs.length ? `${docs.length} documents` : 'No documents yet.';
+    for (const doc of docs) {
+      const item = document.createElement('li'), link = document.createElement('a');
+      link.href = `/pdf/${encodeURIComponent(doc.slug)}`; link.target = '_blank'; link.rel = 'noopener noreferrer';
+      link.textContent = doc.title; item.append(link, ` · ${doc.page_count} pages`); list.append(item);
+    }
+  } catch (error) { label.textContent = error.message; }
+}
+form.addEventListener('submit', (event) => {
+  event.preventDefault(); const selected = file.files[0]; if (!selected) return;
+  if (selected.size > 4 * 1024 * 1024) { status.textContent = 'Please choose a PDF no larger than 4 MB.'; return; }
+  button.disabled = true; progress.hidden = false; progress.removeAttribute('value');
+  status.textContent = 'Uploading and processing document…';
+  const request = new XMLHttpRequest();
+  request.open('POST', `/api/documents?filename=${encodeURIComponent(selected.name)}`);
+  request.setRequestHeader('Content-Type', 'application/pdf');
+  request.upload.onprogress = (e) => { if (e.lengthComputable) { progress.max = e.total; progress.value = e.loaded; } };
+  request.upload.onload = () => { progress.removeAttribute('value'); status.textContent = 'Processing document…'; };
+  request.onload = () => {
+    button.disabled = false; progress.hidden = true;
+    if (request.status >= 200 && request.status < 300) { status.textContent = 'Document uploaded and processed.'; form.reset(); refresh(); }
+    else { let message = 'Upload failed. Please try again.'; try { message = JSON.parse(request.responseText).detail || message; } catch (_) {} status.textContent = message; }
+  };
+  request.onerror = () => { button.disabled = false; progress.hidden = true; status.textContent = 'Connection failed. Please try again.'; };
+  request.send(selected);
+});
+refresh();
+</script></body></html>
