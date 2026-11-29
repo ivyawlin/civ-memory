@@ -94,6 +94,31 @@ def approve_document(slug: str, request: Request):
     return {"slug": slug, "review_status": "approved"}
 
 
+@app.delete("/api/documents/{slug}")
+def delete_uploaded_document(slug: str, request: Request):
+    """Only reviewers can remove uploaded PDFs; legacy local files are excluded."""
+    review_auth.check_origin(request)
+    review_auth.reviewer(request)
+    from vercel.blob import sync as blob
+
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT id, pdf_path FROM documents WHERE slug = %s FOR UPDATE", (slug,)
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "Document not found.")
+        document_id, path = row
+        if not path.startswith("blob:documents/upload-"):
+            raise HTTPException(400, "Only uploaded documents can be deleted.")
+        try:
+            blob.delete_blob(path[5:])
+        except Exception as exc:
+            raise HTTPException(502, "Could not delete the PDF. Please try again.") from exc
+        # The schema cascades from documents to document_pages and chunks.
+        conn.execute("DELETE FROM documents WHERE id = %s", (document_id,))
+    return {"deleted": True}
+
+
 @app.post("/api/documents")
 async def upload_document(request: Request, filename: str):
     from starlette.concurrency import run_in_threadpool
