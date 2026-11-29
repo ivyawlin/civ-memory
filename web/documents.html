@@ -10,6 +10,10 @@
     a { color: #245b81; } .card { background: white; padding: 22px; border: 1px solid #ddd; border-radius: 12px; margin: 20px 0; }
     button { background: #222; color: white; border: 0; border-radius: 6px; padding: 10px 16px; cursor: pointer; }
     button:disabled { opacity: .5; } li { padding: 9px 0; border-bottom: 1px solid #eee; }
+    .file-picker { display: inline-block; background: #eee; border: 1px solid #aaa; border-radius: 6px; padding: 9px 14px; cursor: pointer; }
+    .file-picker:focus-within { outline: 2px solid #245b81; outline-offset: 2px; }
+    .file-picker input { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    #filename { margin: 0 12px; overflow-wrap: anywhere; }
     progress { width: 100%; margin-top: 12px; } #status { white-space: pre-wrap; }
   </style>
 </head>
@@ -18,7 +22,7 @@
   <h1>Documents</h1>
   <section class="card"><h2>Upload a PDF</h2>
     <p>Text-based PDF only, up to 4 MB. Processing may take a few minutes.</p>
-    <form id="upload"><input id="file" type="file" accept="application/pdf,.pdf" required>
+    <form id="upload"><label class="file-picker">Choose file<input id="file" type="file" accept="application/pdf,.pdf" required></label><span id="filename">No file chosen</span>
       <button id="submit" type="submit">Upload</button></form>
     <progress id="progress" hidden></progress><p id="status" role="status"></p>
   </section>
@@ -27,6 +31,8 @@
 const form = document.querySelector('#upload'), file = document.querySelector('#file');
 const status = document.querySelector('#status'), progress = document.querySelector('#progress');
 const button = document.querySelector('#submit'), list = document.querySelector('#list');
+const filename = document.querySelector('#filename');
+file.addEventListener('change', () => { filename.textContent = file.files[0]?.name || 'No file chosen'; });
 async function refresh() {
   const label = document.querySelector('#list-status');
   try {
@@ -45,15 +51,15 @@ form.addEventListener('submit', (event) => {
   event.preventDefault(); const selected = file.files[0]; if (!selected) return;
   if (selected.size > 4 * 1024 * 1024) { status.textContent = 'Please choose a PDF no larger than 4 MB.'; return; }
   button.disabled = true; progress.hidden = false; progress.removeAttribute('value');
-  status.textContent = 'Uploading and processing document…';
+  status.textContent = 'Uploading: 0%';
   const request = new XMLHttpRequest();
   request.open('POST', `/api/documents?filename=${encodeURIComponent(selected.name)}`);
   request.setRequestHeader('Content-Type', 'application/pdf');
-  request.upload.onprogress = (e) => { if (e.lengthComputable) { progress.max = e.total; progress.value = e.loaded; } };
-  request.upload.onload = () => { progress.removeAttribute('value'); status.textContent = 'Processing document…'; };
+  request.upload.onprogress = (e) => { if (e.lengthComputable) { progress.max = e.total; progress.value = e.loaded; status.textContent = `Uploading: ${Math.round(e.loaded / e.total * 100)}%`; } };
+  request.upload.onload = () => { progress.removeAttribute('value'); status.textContent = 'Upload complete. Processing document…'; };
   request.onload = () => {
     button.disabled = false; progress.hidden = true;
-    if (request.status >= 200 && request.status < 300) { status.textContent = 'Document uploaded and processed.'; form.reset(); refresh(); }
+    if (request.status >= 200 && request.status < 300) { status.textContent = 'Document uploaded and processed.'; form.reset(); filename.textContent = 'No file chosen'; refresh(); }
     else { let message = 'Upload failed. Please try again.'; try { message = JSON.parse(request.responseText).detail || message; } catch (_) {} status.textContent = message; }
   };
   request.onerror = () => { button.disabled = false; progress.hidden = true; status.textContent = 'Connection failed. Please try again.'; };
