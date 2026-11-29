@@ -1,5 +1,6 @@
 """GitHub OAuth for document reviewers. Missing configuration fails closed."""
 import hmac
+import logging
 import os
 import secrets
 import time
@@ -12,6 +13,7 @@ from fastapi.responses import RedirectResponse
 
 COOKIE = "civ_review_session"
 STATE_COOKIE = "civ_review_state"
+logger = logging.getLogger(__name__)
 
 
 def settings():
@@ -44,15 +46,20 @@ def callback(request: Request, code: str, state: str):
             "client_id": cfg["REVIEW_GITHUB_CLIENT_ID"], "client_secret": cfg["REVIEW_GITHUB_CLIENT_SECRET"],
             "code": code, "redirect_uri": cfg["REVIEW_CALLBACK_URL"]}, headers={"Accept": "application/json"}, timeout=10)
         token_response.raise_for_status()
-        token = token_response.json().get("access_token")
+        token_data = token_response.json()
+        token = token_data.get("access_token")
         if not token:
+            error = token_data.get("error", "unknown")
+            logger.warning("GitHub OAuth token exchange returned error: %s", error if error in {"bad_verification_code", "incorrect_client_credentials", "redirect_uri_mismatch", "unverified_user_email", "access_denied"} else "other")
             raise ValueError("No access token")
+        logger.info("GitHub OAuth token exchange succeeded")
         user_response = requests.get("https://api.github.com/user", headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}, timeout=10)
         user_response.raise_for_status()
         user = user_response.json()
         user_id = str(user["id"])
         login = str(user["login"])
     except (requests.RequestException, ValueError, KeyError) as exc:
+        logger.warning("GitHub reviewer sign-in failed (%s)", type(exc).__name__)
         raise HTTPException(502, "GitHub sign-in failed. Please try again.") from exc
     allowed = {x.strip() for x in cfg["REVIEW_GITHUB_USER_IDS"].split(",") if x.strip().isdigit()}
     if user_id not in allowed:

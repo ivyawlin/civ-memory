@@ -88,3 +88,22 @@ def test_github_callback_rejects_missing_state(monkeypatch):
     for key, value in values.items(): monkeypatch.setenv(key, value)
     client = TestClient(api.app, base_url="https://example.test")
     assert client.get('/auth/github/callback?code=fake&state=fake').status_code == 400
+
+
+def test_github_callback_creates_session_for_allowlisted_user(monkeypatch):
+    from civ import review_auth
+    values = {"REVIEW_GITHUB_CLIENT_ID": "client", "REVIEW_GITHUB_CLIENT_SECRET": "secret",
+              "REVIEW_SESSION_SECRET": "s" * 40, "REVIEW_CALLBACK_URL": "https://example.test/auth/github/callback",
+              "REVIEW_GITHUB_USER_IDS": "123"}
+    for key, value in values.items(): monkeypatch.setenv(key, value)
+    class Reply:
+        def __init__(self, data): self.data = data
+        def raise_for_status(self): pass
+        def json(self): return self.data
+    monkeypatch.setattr(review_auth.requests, 'post', lambda *a, **k: Reply({'access_token': 'test-token'}))
+    monkeypatch.setattr(review_auth.requests, 'get', lambda *a, **k: Reply({'id': 123, 'login': 'reviewer'}))
+    client = TestClient(api.app, base_url='https://example.test')
+    client.cookies.set('civ_review_state', 'state', path='/auth/github/callback')
+    response = client.get('/auth/github/callback?code=fake&state=state', follow_redirects=False)
+    assert response.status_code == 303
+    assert client.get('/api/reviewer').json() == {'login': 'reviewer'}
