@@ -90,6 +90,10 @@ The Cube playground at http://localhost:4000 lets you browse every metric and th
 
 When a question is about an ongoing issue, the agent offers to build a dashboard for it. Clicking the button turns the conversation into components: verified metrics (charted), standing questions answered from recent documents, and a list of key players to contact. Each dashboard has its own URL (`/d/<id>`) and is listed in the sidebar.
 
+**Draft memo** turns a dashboard's latest successful snapshots into an editable, cited memo. It includes the dashboard's metric charts and can be printed or saved as PDF from the browser. When the available evidence leaves a gap, the draft may suggest a candidate data source; suggestions are not connected until the team adds and reviews that source. The memo draft is not saved to the database, so copy or print it before leaving the page.
+
+When a chat answer uses verified metrics, the answer also displays a matching chart: a line chart for trends over time, a bar chart for one measure by one category, a number for a single total, or a table when a chart would be ambiguous.
+
 Refresh every dashboard once a night with cron (`crontab -e`). Run the sync first so the metrics are current:
 
 ```cron
@@ -134,7 +138,7 @@ identifier, and synchronously extracts and embeds its pages before confirming
 success. Uploads therefore require the same embedding model to load successfully
 as document search does, and may exceed the function timeout for long files.
 Files already in the database keep their old local paths and need to be migrated
-separately before their PDF links work on Vercel. Deletion is not yet implemented.
+separately before their PDF links work on Vercel. An uploading browser can delete its own uploaded PDFs; the associated document, page, and chunk records are removed as well.
 
 Set these in the Vercel project (Settings → Environment Variables). Never commit their values:
 

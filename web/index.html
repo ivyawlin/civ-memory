@@ -142,6 +142,20 @@
   .ghost { padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); font-size: 13.5px; }
   .ghost:hover { background: var(--hover); }
   .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 14px; }
+  .answer-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; margin: 12px 0; }
+  .answer-chart { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); padding: 12px 14px; min-width: 0; }
+  .answer-chart h3 { font-size: 14px; margin: 0 0 8px; }
+  .memo-panel { margin: 16px 0; padding: 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+  .memo-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+  .memo-toolbar h2 { margin: 0; font-size: 18px; }
+  .memo-note { color: var(--muted); font-size: 13px; margin: 0 0 10px; }
+  .memo-editor { width: 100%; min-height: 300px; resize: vertical; padding: 12px; border: 1px solid var(--line); border-radius: 8px;
+                 background: var(--bg); color: var(--ink); font: 14px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .memo-preview { padding: 12px 4px; max-width: 820px; }
+  .memo-figures { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; margin-top: 16px; }
+  .memo-figure { border: 1px solid var(--line); border-radius: 8px; padding: 12px; break-inside: avoid; }
+  .memo-figure h3 { font-size: 14px; margin: 0 0 8px; }
+  .memo-error { color: var(--error); font-size: 13px; }
   .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px;
           display: flex; flex-direction: column; gap: 8px; min-width: 0; }
   .card.prompt { grid-column: 1 / -1; }
@@ -188,6 +202,23 @@
     .app.side-open .scrim, .app.detail-open .scrim { display: block; position: fixed; inset: 0; z-index: 10;
                                                       background: rgba(0,0,0,.35); }
     .col { padding: 0 16px; }
+  }
+  @media print {
+    @page { margin: 0.65in; }
+    html, body { height: auto; overflow: visible; background: #fff; color: #111; }
+    .app { display: block; height: auto; }
+    .side, .topbar, .composer-wrap, .dash-head, .draft-problems, .cards, #detail, .scrim,
+    .memo-toolbar, .memo-note, .memo-editor { display: none !important; }
+    .chat, #thread, .col { display: block; height: auto; max-width: none; padding: 0; overflow: visible; }
+    .dash { padding: 0; }
+    .memo-panel { display: block; margin: 0; padding: 0; border: 0; background: #fff; }
+    .memo-preview { display: block; max-width: none; padding: 0; }
+    .memo-figures { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .memo-figure { color: #111; background: #fff; }
+    .memo-figure .viz text { fill: #555; }
+    .memo-figure .viz .grid { stroke: #ddd; }
+    .memo-figure .cite { color: #111; background: #eee; }
+    a { color: #111; text-decoration: none; }
   }
 </style>
 </head>
@@ -242,6 +273,9 @@ const state = {
   building: {},          // offer_id -> {busy} | {error} while a dashboard is being built
   dash: null,            // open dashboard (dashboard page only)
   refreshing: new Set(), // component ids being refreshed
+  memo: null,
+  memoBuilding: false,
+  memoError: null,
 };
 const DASH_PATH = location.pathname.match(/^\/d\/([^/]+)\/?$/);  // /d/<id> is a dashboard page
 
@@ -398,7 +432,9 @@ function renderThread() {
   for (const m of state.messages) {
     if (m.role === "user") msgs.append(el("div", { class: "msg user" }, el("div", { class: "bubble" }, m.content)));
     else msgs.append(el("div", { class: "msg assistant" },
-      renderAnswer(m.content || "(no answer)", m.result || {}), m.result ? costLine(m.result) : null,
+      renderAnswer(m.content || "(no answer)", m.result || {}),
+      m.result ? answerCharts(m.result) : null,
+      m.result ? costLine(m.result) : null,
       ...(m.result?.offers || []).map(offerBox)));
   }
   if (state.pending) msgs.append(
@@ -536,6 +572,7 @@ async function buildDashboard(offer) {
 
 async function openDashboard(id) {
   $("app").classList.add("dash-mode");
+  state.memo = null; state.memoError = null; state.memoBuilding = false;
   try { state.dash = await api(`/api/dashboards/${encodeURIComponent(id)}`); }
   catch (e) {
     $("col").replaceChildren(el("div", { class: "empty" }, el("h2", {}, e.status === 404 ? "Dashboard not found" : "Couldn't load the dashboard"),
@@ -569,6 +606,46 @@ async function deleteDashboard() {
   catch (e) { alert(`Delete failed: ${e.message}`); }
 }
 
+async function buildMemo() {
+  if (state.memoBuilding) return;
+  state.memoBuilding = true; state.memoError = null; renderDashboard();
+  try {
+    state.memo = await api("/api/dashboards/" + encodeURIComponent(state.dash.id) + "/memo", { method: "POST" });
+  } catch (e) { state.memoError = e.message || String(e); }
+  finally { state.memoBuilding = false; renderDashboard(); }
+}
+
+function renderMemoPanel() {
+  if (!state.memo) return null;
+  const panel = el("section", { class: "memo-panel" });
+  const toolbar = el("div", { class: "memo-toolbar" },
+    el("h2", {}, "Memo draft"),
+    el("div", {},
+      el("button", { class: "ghost", onclick: () => window.print() }, "Print / Save PDF"),
+      el("button", { class: "ghost", onclick: () => { state.memo = null; renderDashboard(); } }, "Close")));
+  const editor = el("textarea", { class: "memo-editor", "aria-label": "Edit memo draft" });
+  editor.value = state.memo.markdown || "";
+  const preview = el("div", { class: "memo-preview" }, renderAnswer(state.memo.markdown || "", state.memo));
+  editor.addEventListener("input", () => {
+    state.memo.markdown = editor.value;
+    preview.replaceChildren(renderAnswer(state.memo.markdown, state.memo));
+  });
+  const figures = el("div", { class: "memo-figures" });
+  for (const c of state.dash.components) {
+    if (c.kind !== "metric" || !c.last_good || !c.last_good.result) continue;
+    const citationId = state.memo.component_metrics && state.memo.component_metrics[String(c.id)] || "M1";
+    const citedMetric = state.memo.metrics && state.memo.metrics[citationId] || c.last_good.result;
+    figures.append(el("figure", { class: "memo-figure" },
+      el("h3", {}, c.title), metricBody(c, citedMetric, citationId)));
+  }
+  panel.append(toolbar,
+    el("p", { class: "memo-note" }, "Editable draft based on the dashboard's latest successful snapshots. Check the cited evidence and suggested data sources before sharing."),
+    editor, preview,
+    figures.children.length ? el("h3", {}, "Dashboard charts") : null,
+    figures);
+  return panel;
+}
+
 function renderDashboard() {
   const d = state.dash;
   $("title").textContent = "";
@@ -580,9 +657,13 @@ function renderDashboard() {
       el("div", {}, el("h1", {}, d.issue_title),
         el("div", { class: "meta" }, "Refreshed nightly", d.conversation_id ? " · " : null,
           d.conversation_id ? el("a", { href: `/#${d.conversation_id}` }, "open the conversation it came from") : null)),
+      el("button", { class: "ghost", disabled: state.memoBuilding, onclick: buildMemo },
+        state.memoBuilding ? "Drafting memo..." : "Draft memo"),
       el("button", { class: "ghost", onclick: () => d.components.forEach(c => refreshComponent(c.id)) }, "Refresh all now"),
       el("button", { class: "ghost", onclick: deleteDashboard }, "Delete")),
-    problems,
+    problems ? el("div", { class: "draft-problems" }, problems) : null,
+    state.memoError ? el("div", { class: "memo-error" }, "Couldn't draft the memo: " + state.memoError) : null,
+    renderMemoPanel(),
     el("div", { class: "cards" }, ...d.components.map(card))));
 }
 
@@ -607,11 +688,30 @@ function promptBody(c, result) {
   return el("div", {}, renderAnswer(result.answer || "(no answer)", result), el("div", { class: "meta" }, scope));
 }
 
-function metricBody(c, r) {
+function answerCharts(result) {
+  const entries = Object.entries(result.metrics || {});
+  if (!entries.length) return null;
+  const charts = el("div", { class: "answer-charts", "aria-label": "Charts for this answer" });
+  for (const [citationId, metric] of entries) {
+    const q = metric.query || {}, measures = q.measures || [], dims = q.dimensions || [];
+    const td = (q.timeDimensions || [])[0], rows = metric.rows || [];
+    let chart = "table";
+    if (measures.length === 1 && td && td.granularity && !dims.length) chart = "line";
+    else if (measures.length === 1 && dims.length === 1 && !(td && td.granularity)) chart = "bar";
+    else if (measures.length === 1 && rows.length === 1 && !dims.length) chart = "number";
+    const pseudoComponent = { layout: { chart: chart }, previous_good: null };
+    const title = measures.concat(dims).map(label).join(" by ") || "Metric result";
+    charts.append(el("section", { class: "answer-chart" },
+      el("h3", {}, title), metricBody(pseudoComponent, metric, citationId)));
+  }
+  return charts;
+}
+
+function metricBody(c, r, citationId = "M1") {
   const rows = r.rows || [], q = r.query || {}, measures = q.measures || [], dims = q.dimensions || [];
   const td = (q.timeDimensions || [])[0], chart = c.layout?.chart || "table";
   const one = measures.length === 1, m = measures[0];
-  const cite = citationChip("M1", { metrics: { M1: r } });   // opens definitions, filters, data-as-of and the full table
+  const cite = citationChip(citationId, { metrics: { [citationId]: r } });   // opens definitions, filters, data-as-of and the full table
   let viz;
   if (!rows.length) viz = el("p", { class: "meta" }, "No rows for this window.");
   else if (chart === "number" && one && rows.length === 1 && !dims.length) viz = bigNumber(c, rows[0][m], m);
