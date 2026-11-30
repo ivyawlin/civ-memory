@@ -241,10 +241,10 @@
     <div id="thread"><div class="col" id="col"></div></div>
     <div class="composer-wrap"><div class="col">
       <form class="composer" id="composer">
-        <textarea id="q" rows="1" placeholder="Ask a question that crosses agencies…" aria-label="Message"></textarea>
-        <button class="send" id="send" type="submit" title="Send" aria-label="Send">↑</button>
+        <textarea id="q" rows="1" placeholder="Ask a question that crosses agencies..." aria-label="Message"></textarea>
+        <button class="send" id="send" type="submit" title="Send" aria-label="Send">Send</button>
       </form>
-      <div class="hint">Enter to send · Shift+Enter for a new line · every number and claim links to its source</div>
+      <div class="hint">Enter to send | Shift+Enter for a new line | every number and claim links to its source</div>
     </div></div>
   </main>
 
@@ -364,12 +364,18 @@ function closeDetail() {
   document.querySelectorAll(".cite.active").forEach(c => c.classList.remove("active"));
 }
 
+function displayValue(value) {
+  if (value == null || value === "") return "—";
+  const text = String(value);
+  return text.includes("\uFFFD") ? "Unknown" : text;
+}
+
 function rowsTable(rows) {
   if (!rows.length) return el("p", { class: "meta" }, "No rows.");
   const cols = Object.keys(rows[0]);
   const table = el("table", {}, el("thead", {}, el("tr", {}, ...cols.map(c => el("th", { class: isNum(rows[0][c]) ? "num" : "" }, label(c))))));
   const tb = el("tbody");
-  for (const r of rows) tb.append(el("tr", {}, ...cols.map(c => el("td", { class: isNum(r[c]) ? "num" : "" }, isNum(r[c]) ? Number(r[c]).toLocaleString() : (r[c] ?? "—")))));
+  for (const r of rows) tb.append(el("tr", {}, ...cols.map(c => el("td", { class: isNum(r[c]) ? "num" : "" }, isNum(r[c]) ? Number(r[c]).toLocaleString() : displayValue(r[c])))));
   table.append(tb);
   return el("div", { class: "tablewrap" }, table);
 }
@@ -695,12 +701,25 @@ function answerCharts(result) {
   for (const [citationId, metric] of entries) {
     const q = metric.query || {}, measures = q.measures || [], dims = q.dimensions || [];
     const td = (q.timeDimensions || [])[0], rows = metric.rows || [];
+    // A wide result with one category and several measures becomes one small chart per
+    // measure. Each chart has its own scale, so counts and rates are never compared on
+    // the same axis and the answer still includes a useful visual.
+    if (measures.length > 1 && dims.length === 1 && !(td && td.granularity)) {
+      for (const measure of measures) {
+        const singleMetric = { ...metric, query: { ...q, measures: [measure] } };
+        const pseudoComponent = { layout: { chart: "bar" }, previous_good: null };
+        charts.append(el("section", { class: "answer-chart" },
+          el("h3", {}, `${label(measure)} by ${label(dims[0])}`),
+          metricBody(pseudoComponent, singleMetric, citationId)));
+      }
+      continue;
+    }
     let chart = "table";
     if (measures.length === 1 && td && td.granularity && !dims.length) chart = "line";
     else if (measures.length === 1 && dims.length === 1 && !(td && td.granularity)) chart = "bar";
     else if (measures.length === 1 && rows.length === 1 && !dims.length) chart = "number";
     const pseudoComponent = { layout: { chart: chart }, previous_good: null };
-    const title = measures.concat(dims).map(label).join(" by ") || "Metric result";
+    const title = measures.length === 1 ? label(measures[0]) : "Metric results";
     charts.append(el("section", { class: "answer-chart" },
       el("h3", {}, title), metricBody(pseudoComponent, metric, citationId)));
   }
