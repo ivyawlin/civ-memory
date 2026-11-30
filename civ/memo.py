@@ -86,20 +86,74 @@ def _evidence(dashboard: dict) -> tuple[dict, Dict[str, str], Dict[str, dict]]:
     return context, component_metrics, {"metrics": metrics, "passages": passages}
 
 
+def _missing_sections(markdown: str) -> list[str]:
+    headings = set()
+    for line in markdown.splitlines():
+        heading = re.sub(r"^[#*\s]+|[*\s]+$", "", line).strip().casefold()
+        if heading:
+            headings.add(heading)
+    required = (
+        "executive summary", "findings", "recent document developments",
+        "suggested follow-up", "data gaps and potential sources", "sources",
+    )
+    return [section for section in required if section not in headings]
+
+
 def draft(dashboard: dict) -> dict:
     context, component_metrics, citations = _evidence(dashboard)
     client = agent._client()
+    messages = [
+        {"role": "system", "content": SYSTEM},
+        {"role": "user", "content": json.dumps(context, default=str)},
+    ]
     response = client.chat.completions.create(
         model=config.CIV_MODEL,
-        max_tokens=3000,
-        messages=[{"role": "system", "content": SYSTEM},
-                  {"role": "user", "content": json.dumps(context, default=str)}],
+        max_tokens=4500,
+        messages=messages,
         extra_body={"usage": {"include": True}},
     )
     markdown = (response.choices[0].message.content or "").strip()
     if not markdown:
         raise ValueError("the model returned an empty memo")
+
     with psycopg.connect(config.DATABASE_URL) as conn:
         agent._log_call(conn, f"memo-{uuid.uuid4().hex[:8]}", config.CIV_MODEL, response.usage)
+
+    # Some model responses stop before finishing the requested sections. Continue from
+    # the exact end of the draft, preserving the original text and citations.
+    for _ in range(2):
+        missing = _missing_sections(markdown)
+        finish_reason = getattr(response.choices[0], "finish_reason", None)
+        if not missing and finish_reason not in {"length", "max_tokens"}:
+            break
+        messages.extend([
+            {"role": "assistant", "content": markdown},
+            {"role": "user", "content": (
+                "Continue this memo from its exact final character. Do not repeat or rewrite "
+                "any existing text. Finish any incomplete sentence, then include the remaining "
+                "required sections in the system instructions. Cite only evidence IDs from the "
+                "provided context. Keep the rest concise. The sections still missing are: "
+                + ", ".join(missing)
+            )},
+        ])
+        response = client.chat.completions.create(
+            model=config.CIV_MODEL,
+            max_tokens=1800,
+            messages=messages,
+            extra_body={"usage": {"include": True}},
+        )
+        continuation = (response.choices[0].message.content or "").strip()
+        if continuation:
+            markdown = markdown.rstrip() + "\n\n" + continuation
+        with psycopg.connect(config.DATABASE_URL) as conn:
+            agent._log_call(conn, f"memo-{uuid.uuid4().hex[:8]}", config.CIV_MODEL, response.usage)
+
+    missing = _missing_sections(markdown)
+    if missing:
+        raise ValueError(
+            "the model returned an incomplete memo; missing sections: " + ", ".join(missing)
+        )
+    if markdown and markdown[-1] not in ".!?)]*":
+        raise ValueError("the model returned a memo that ends mid-sentence")
     return {"markdown": markdown, "component_metrics": component_metrics, **citations}
 
