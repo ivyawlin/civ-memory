@@ -788,7 +788,7 @@ function lineChart(rows, xKey, yKey) {
 }
 
 function barChart(rows, dimKey, yKey) {
-  const items = rows.map(r => ({ name: r[dimKey] ?? "No district", y: Number(r[yKey]) })).filter(i => !isNaN(i.y))
+  const items = rows.map(r => ({ name: displayValue(r[dimKey]) === "—" ? "Unknown district" : displayValue(r[dimKey]), y: Number(r[yKey]) })).filter(i => !isNaN(i.y))
                     .sort((a, b) => b.y - a.y).slice(0, 15);
   if (!items.length) return rowsTable(rows);
   const W = 300, LBL = 104, VAL = 40, ROW = 24, BAR = 16, T = 4;
