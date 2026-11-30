@@ -166,7 +166,7 @@ def documents_page(request: Request):
 @app.get("/d/{dashboard_id}")
 def dashboard_page(dashboard_id: str):
     """A dashboard's own URL. The same page renders it; the data comes from /api/dashboards."""
-    return FileResponse(WEB / "index.html")
+    return FileResponse(WEB / "index.html", media_type="text/html; charset=utf-8")
 
 
 @app.post("/api/ask")
