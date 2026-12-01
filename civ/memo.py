@@ -137,8 +137,8 @@ def draft(dashboard: dict) -> dict:
     with psycopg.connect(config.DATABASE_URL) as conn:
         agent._log_call(conn, f"memo-{uuid.uuid4().hex[:8]}", config.CIV_MODEL, response.usage)
 
-    # Some model responses stop before finishing the requested sections. Continue from
-    # the exact end of the draft, preserving the original text and citations.
+    # Some model responses omit requested sections. Ask for only those sections
+    # with exact headings so the original draft remains intact.
     for _ in range(2):
         missing = _missing_sections(markdown)
         finish_reason = getattr(response.choices[0], "finish_reason", None)
@@ -152,7 +152,7 @@ def draft(dashboard: dict) -> dict:
             "data gaps and potential sources": "Data Gaps and Potential Sources",
             "sources": "Sources",
         }
-        requested_headings = "\\n".join(
+        requested_headings = "\n".join(
             "## " + section_titles[section] for section in missing
         )
         messages.extend([
