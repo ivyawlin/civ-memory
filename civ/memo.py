@@ -1,5 +1,6 @@
 """Draft an editable, evidence-linked memo from a dashboard's latest snapshots."""
 import json
+import re
 import uuid
 from datetime import datetime
 from typing import Dict
