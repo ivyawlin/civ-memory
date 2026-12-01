@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import agent, config, conversations, cube, dashboards, uploads, review_auth, browser_identity
+from . import agent, config, conversations, cube, dashboards, memo, uploads, review_auth, browser_identity
 
 app = FastAPI(title="Civ Memory")
 WEB = config.REPO_ROOT / "web"
@@ -166,7 +166,7 @@ def documents_page(request: Request):
 @app.get("/d/{dashboard_id}")
 def dashboard_page(dashboard_id: str):
     """A dashboard's own URL. The same page renders it; the data comes from /api/dashboards."""
-    return FileResponse(WEB / "index.html")
+    return FileResponse(WEB / "index.html", media_type="text/html; charset=utf-8")
 
 
 @app.post("/api/ask")
@@ -271,6 +271,25 @@ def get_dashboard(dashboard_id: str, request: Request):
     for component in dash['components']:
         component.pop('owner_hash', None)
     return dash
+
+
+@app.post("/api/dashboards/{dashboard_id}/memo")
+def draft_dashboard_memo(dashboard_id: str, request: Request):
+    """Draft a cited memo from the latest successful dashboard snapshots."""
+    with _connect() as conn:
+        allowed = conn.execute(
+            "SELECT 1 FROM dashboards WHERE id = %s AND (owner_hash IS NULL OR owner_hash = %s)",
+            (dashboard_id, browser_identity.existing(request)),
+        ).fetchone()
+        dashboard = dashboards.get(conn, dashboard_id) if allowed else None
+    if not dashboard:
+        raise HTTPException(404, "dashboard not found")
+    try:
+        return memo.draft(dashboard)
+    except RuntimeError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(502, "couldn't draft the memo: " + str(exc)) from exc
 
 
 @app.delete("/api/dashboards/{dashboard_id}")
