@@ -10,6 +10,7 @@ CREATE TABLE dashboards (
     offer_id         TEXT UNIQUE,
     conversation_id  TEXT REFERENCES conversations (id) ON DELETE SET NULL,
     issue_title      TEXT NOT NULL,
+    owner_hash       TEXT,
     draft_problems   JSONB NOT NULL DEFAULT '[]',  -- components the drafter proposed but failed validation
     created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
 );

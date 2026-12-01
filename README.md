@@ -90,6 +90,10 @@ The Cube playground at http://localhost:4000 lets you browse every metric and th
 
 When a question is about an ongoing issue, the agent offers to build a dashboard for it. Clicking the button turns the conversation into components: verified metrics (charted), standing questions answered from recent documents, and a list of key players to contact. Each dashboard has its own URL (`/d/<id>`) and is listed in the sidebar.
 
+**Draft memo** turns a dashboard's latest successful snapshots into an editable, cited memo. It includes the dashboard's metric charts and can be printed or saved as PDF from the browser. When the available evidence leaves a gap, the draft may suggest a candidate data source; suggestions are not connected until the team adds and reviews that source. The memo draft is not saved to the database, so copy or print it before leaving the page.
+
+When a chat answer uses verified metrics, the answer also displays a matching chart: a line chart for trends over time, a bar chart for one measure by one category, a number for a single total, or a table when a chart would be ambiguous.
+
 Refresh every dashboard once a night with cron (`crontab -e`). Run the sync first so the metrics are current:
 
 ```cron
@@ -101,6 +105,40 @@ Each refresh saves a snapshot per component. A failed refresh is shown on its ca
 ## Deploying to Vercel
 
 Vercel runs the FastAPI app (`civ.api:app`, set in `pyproject.toml` under `[tool.vercel]`). Everything else lives elsewhere: the data is in Neon, **Cube has to be hosted somewhere Vercel can reach**, and the nightly sync and dashboard refresh run from cron on the machine that hosts Cube, not on Vercel.
+
+Before deploying document review changes to an existing database, apply
+`db/migrations/003_document_review.sql`. Existing documents are marked `legacy`
+and remain searchable; this does not imply they have been reviewed. New uploads
+are `pending` and excluded from search until an authorized reviewer approves them.
+Apply `db/migrations/004_browser_ownership.sql` before deploying the browser-ownership
+changes. A pending upload is also searchable by the browser that uploaded it;
+other browsers cannot list or fetch it (reviewers can inspect pending documents).
+Browser ownership is a cookie, not a user identity: clearing browser data or using
+a different browser loses access, and people sharing a browser share access. New
+conversations are private to their originating browser, while legacy conversations
+remain shared. Apply `db/migrations/005_private_dashboards.sql` before deploying
+the dashboard changes. Dashboards created from browser-private conversations are also browser-private.
+Existing shared dashboards remain shared. Browser-private dashboards may use the
+same browser's pending documents, including during scheduled refreshes.
+Reviewer access uses GitHub OAuth and an allowlist of GitHub numeric user IDs.
+Configure `REVIEW_GITHUB_CLIENT_ID`, `REVIEW_GITHUB_CLIENT_SECRET`,
+`REVIEW_SESSION_SECRET` (at least 32 random characters), `REVIEW_CALLBACK_URL`
+(the exact HTTPS URL ending `/auth/github/callback`), and
+`REVIEW_GITHUB_USER_IDS` (comma-separated numeric GitHub user IDs). Never commit
+their values. GitHub OAuth apps accept one callback URL; configure a separate OAuth
+app and corresponding variables for each deployment environment. The sign-in must
+start and finish on the hostname in that environment's callback URL. Set Preview
+to a stable branch hostname, not a unique per-deployment hostname. Restrict
+access to the preview using deployment protection.
+
+For document uploads, connect a **private Vercel Blob** store to the project. The
+Blob SDK uses the project's Blob credentials; do not commit credentials. The
+Documents page accepts text-based PDFs up to 4 MB, stores each with a unique
+identifier, and synchronously extracts and embeds its pages before confirming
+success. Uploads therefore require the same embedding model to load successfully
+as document search does, and may exceed the function timeout for long files.
+Files already in the database keep their old local paths and need to be migrated
+separately before their PDF links work on Vercel. An uploading browser can delete its own uploaded PDFs; the associated document, page, and chunk records are removed as well.
 
 Set these in the Vercel project (Settings → Environment Variables). Never commit their values:
 
@@ -117,7 +155,7 @@ Not needed on Vercel: `SOCRATA_APP_TOKEN`, `CENSUS_API_KEY`, `CUBE_DB_*`, `TEST_
 What differs from running locally:
 
 - **Anyone with the URL can use it.** There's no login (ADR 0011): visitors can read every conversation and spend the OpenRouter budget. Turn on Deployment Protection in the Vercel project settings before sharing a link.
-- **"Open PDF" links return 404.** The PDFs aren't in git (issue #2). Cited passages still show, because their text is in Neon.
+- **Older "Open PDF" links may return 404.** Those PDFs aren't in git (issue #2); new uploads use private Blob storage. Cited passages still show because their text is in Neon.
 - **The first search after a cold start is slow.** The embedding model (~70 MB) downloads to `/tmp` on each new instance.
 - **Long requests:** answers and dashboard builds can take 30+ seconds. Check the function timeout with `vercel inspect <deployment-url> --json` (`timeout`). If it's too short, add a `functions` entry for `civ/api.py` with `maxDuration` in `vercel.json`.
 

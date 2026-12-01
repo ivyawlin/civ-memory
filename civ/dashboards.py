@@ -168,13 +168,13 @@ def by_offer(conn, offer_id: str) -> Optional[str]:
 
 
 def create(conn, offer: dict, conversation_id: Optional[str], components: List[dict],
-           problems: List[str]) -> str:
+           problems: List[str], owner_hash: Optional[str] = None) -> str:
     """Save a dashboard and its Components. One per offer: if another request already built
     this offer, return that dashboard and store nothing."""
     row = conn.execute("""
-        INSERT INTO dashboards (offer_id, conversation_id, issue_title, draft_problems)
-        VALUES (%s, %s, %s, %s) ON CONFLICT (offer_id) DO NOTHING RETURNING id
-    """, (offer["offer_id"], conversation_id, offer["issue_title"], Jsonb(problems))).fetchone()
+        INSERT INTO dashboards (offer_id, conversation_id, issue_title, draft_problems, owner_hash)
+        VALUES (%s, %s, %s, %s, %s) ON CONFLICT (offer_id) DO NOTHING RETURNING id
+    """, (offer["offer_id"], conversation_id, offer["issue_title"], Jsonb(problems), owner_hash)).fetchone()
     if not row:
         return by_offer(conn, offer["offer_id"])
     dashboard_id = row[0]
@@ -186,14 +186,15 @@ def create(conn, offer: dict, conversation_id: Optional[str], components: List[d
     return dashboard_id
 
 
-def list_all(conn) -> List[dict]:
+def list_all(conn, owner_hash: Optional[str] = None) -> List[dict]:
     rows = conn.execute("""
         SELECT d.id, d.issue_title, d.created_at, max(s.refreshed_at) FILTER (WHERE s.ok)
         FROM dashboards d
         LEFT JOIN dashboard_components c ON c.dashboard_id = d.id
         LEFT JOIN component_snapshots s ON s.component_id = c.id
+        WHERE d.owner_hash IS NULL OR d.owner_hash = %s
         GROUP BY d.id ORDER BY d.created_at DESC, d.id
-    """).fetchall()
+    """, (owner_hash,)).fetchall()
     return [dict(zip(["id", "issue_title", "created_at", "last_refreshed_at"], r)) for r in rows]
 
 
@@ -207,12 +208,12 @@ def component(conn, component_id: int) -> Optional[dict]:
     """A Component with its latest refresh (which may have failed), its last good snapshot,
     and the good one before that (for "what changed")."""
     row = conn.execute("""
-        SELECT c.id, c.dashboard_id, c.kind, c.title, c.spec, c.layout, d.issue_title
+        SELECT c.id, c.dashboard_id, c.kind, c.title, c.spec, c.layout, d.issue_title, d.owner_hash
         FROM dashboard_components c JOIN dashboards d ON d.id = c.dashboard_id WHERE c.id = %s
     """, (component_id,)).fetchone()
     if not row:
         return None
-    comp = dict(zip(["id", "dashboard_id", "kind", "title", "spec", "layout", "issue_title"], row))
+    comp = dict(zip(["id", "dashboard_id", "kind", "title", "spec", "layout", "issue_title", "owner_hash"], row))
     q = """SELECT refreshed_at, ok, result, error FROM component_snapshots
            WHERE component_id = %s {} ORDER BY refreshed_at DESC, id DESC LIMIT %s"""
     latest = conn.execute(q.format(""), (component_id, 1)).fetchall()
@@ -276,7 +277,7 @@ def _run(comp: dict, today: date) -> dict:
         with psycopg.connect(config.DATABASE_URL) as conn:
             return tools.query_metrics(conn, **metric_args(comp["spec"], today))
     return agent.answer_component(comp["spec"]["question"], comp["issue_title"],
-                                  prompt_since(comp["spec"], today), today)
+                                  prompt_since(comp["spec"], today), today, owner_hash=comp.get("owner_hash"))
 
 
 def refresh(component_id: int, today: Optional[date] = None) -> Optional[dict]:
