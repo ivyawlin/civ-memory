@@ -90,7 +90,19 @@ def _evidence(dashboard: dict) -> tuple[dict, Dict[str, str], Dict[str, dict]]:
 def _missing_sections(markdown: str) -> list[str]:
     headings = set()
     for line in markdown.splitlines():
-        heading = re.sub(r"^[#*\s]+|[*\s]+$", "", line).strip().casefold()
+        heading = line.strip()
+        if not heading:
+            continue
+        # Accept common Markdown heading styles, numbered headings, bold labels,
+        # and a trailing colon. The model may format a requested section as
+        # "## 3. Recent Document Developments:" rather than an exact bare label.
+        heading = re.sub(r"^#{1,6}\s*", "", heading)
+        heading = re.sub(r"\s*#{1,6}\s*$", "", heading)
+        heading = re.sub(r"^\s*\d+(?:\.\d+)*[.)]?\s+", "", heading)
+        heading = re.sub(r"^\s*[-*+]\s+", "", heading)
+        heading = re.sub(r"[*_`]", "", heading)
+        heading = re.sub(r"\s*[:：]\s*$", "", heading)
+        heading = " ".join(heading.casefold().split())
         if heading:
             headings.add(heading)
     required = (
