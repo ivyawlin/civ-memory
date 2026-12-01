@@ -13,6 +13,7 @@ import psycopg
 from openai import OpenAI
 
 from . import config, tools
+from .embed import EmbeddingModelError
 from .pricing import claude_equiv_cost
 
 # Circuit breaker, not a tuned budget: stops runaway loops. Tool calls are logged to
@@ -193,7 +194,11 @@ def run(system: str, question: str, history: Optional[List[dict]],
                     if tc.function.name == "offer_dashboard":
                         result = _offer(args, offers)
                     else:
-                        result = run_tool(conn, tc.function.name, args)
+                        try:
+                            result = run_tool(conn, tc.function.name, args)
+                        except EmbeddingModelError:
+                            # Retry once after a transient embedding-model cold-start failure.
+                            result = run_tool(conn, tc.function.name, args)
                     if tc.function.name == "query_metrics":
                         mid = f"M{len(metrics) + 1}"
                         metrics[mid] = result

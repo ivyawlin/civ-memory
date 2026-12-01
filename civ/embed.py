@@ -1,15 +1,33 @@
 """Local, free embeddings (BAAI/bge-small-en-v1.5, 384 dims) via fastembed."""
-from functools import lru_cache
+from threading import Lock
 from typing import List
 
 MODEL = "BAAI/bge-small-en-v1.5"
 DIM = 384
 
 
-@lru_cache(maxsize=1)
+class EmbeddingModelError(RuntimeError):
+    """The local embedding model could not be initialized."""
+
+
+_model_instance = None
+_model_lock = Lock()
+
+
 def _model():
-    from fastembed import TextEmbedding
-    return TextEmbedding(MODEL)
+    """Load one model per process; serialize cold starts to avoid duplicate downloads."""
+    global _model_instance
+    if _model_instance is None:
+        with _model_lock:
+            if _model_instance is None:
+                try:
+                    from fastembed import TextEmbedding
+                    _model_instance = TextEmbedding(MODEL)
+                except Exception as exc:
+                    raise EmbeddingModelError(
+                        f"Could not load the document embedding model {MODEL}: {exc}"
+                    ) from exc
+    return _model_instance
 
 
 def embed_passages(texts: List[str]) -> List[List[float]]:
