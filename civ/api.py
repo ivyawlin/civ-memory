@@ -3,6 +3,7 @@
     uv run uvicorn civ.api:app --reload --port 8000   # then open http://localhost:8000
 """
 from typing import Optional
+from urllib.parse import urlsplit
 
 import psycopg
 from fastapi import FastAPI, HTTPException, Request
@@ -10,7 +11,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import agent, config, conversations, cube, dashboards, uploads, review_auth, browser_identity
+from . import agent, config, conversations, cube, dashboards, memo, uploads, review_auth, browser_identity
 
 app = FastAPI(title="Civ Memory")
 WEB = config.REPO_ROOT / "web"
@@ -59,10 +60,12 @@ def list_documents(request: Request):
     owner = browser_identity.existing(request)
     reviewer = _reviewer_access(request)
     with _connect() as conn:
-        rows = conn.execute("""SELECT slug, title, page_count, ingested_at, review_status FROM documents
+        rows = conn.execute("""SELECT slug, title, page_count, ingested_at, review_status, owner_hash, pdf_path FROM documents
             WHERE review_status IN ('legacy', 'approved') OR (review_status = 'pending' AND (owner_hash = %s OR %s))
             ORDER BY ingested_at DESC""", (owner, reviewer)).fetchall()
-    return [dict(zip(("slug", "title", "page_count", "ingested_at", "review_status"), row)) for row in rows]
+    return [dict(zip(("slug", "title", "page_count", "ingested_at", "review_status"), row[:5]),
+                 can_delete=bool(owner and row[5] == owner and row[6].startswith("blob:documents/upload-")))
+            for row in rows]
 
 
 @app.get("/auth/github/login")
@@ -92,6 +95,33 @@ def approve_document(slug: str, request: Request):
     if not row:
         raise HTTPException(404, "Pending document not found.")
     return {"slug": slug, "review_status": "approved"}
+
+
+@app.delete("/api/documents/{slug}")
+def delete_uploaded_document(slug: str, request: Request):
+    """The browser that uploaded a PDF can delete it, regardless of review status."""
+    origin = urlsplit(request.headers.get("origin", ""))
+    if origin.netloc != request.url.netloc or origin.scheme != request.url.scheme or origin.path or origin.query or origin.fragment:
+        raise HTTPException(403, "Invalid request origin.")
+    owner = _owner(request)
+    from vercel.blob import sync as blob
+
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT id, pdf_path FROM documents WHERE slug = %s AND owner_hash = %s FOR UPDATE", (slug, owner)
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "Document not found.")
+        document_id, path = row
+        if not path.startswith("blob:documents/upload-"):
+            raise HTTPException(400, "Only uploaded documents can be deleted.")
+        try:
+            blob.delete_blob(path[5:])
+        except Exception as exc:
+            raise HTTPException(502, "Could not delete the PDF. Please try again.") from exc
+        # The schema cascades from documents to document_pages and chunks.
+        conn.execute("DELETE FROM documents WHERE id = %s", (document_id,))
+    return {"deleted": True}
 
 
 @app.post("/api/documents")
@@ -136,7 +166,7 @@ def documents_page(request: Request):
 @app.get("/d/{dashboard_id}")
 def dashboard_page(dashboard_id: str):
     """A dashboard's own URL. The same page renders it; the data comes from /api/dashboards."""
-    return FileResponse(WEB / "index.html")
+    return FileResponse(WEB / "index.html", media_type="text/html; charset=utf-8")
 
 
 @app.post("/api/ask")
@@ -241,6 +271,25 @@ def get_dashboard(dashboard_id: str, request: Request):
     for component in dash['components']:
         component.pop('owner_hash', None)
     return dash
+
+
+@app.post("/api/dashboards/{dashboard_id}/memo")
+def draft_dashboard_memo(dashboard_id: str, request: Request):
+    """Draft a cited memo from the latest successful dashboard snapshots."""
+    with _connect() as conn:
+        allowed = conn.execute(
+            "SELECT 1 FROM dashboards WHERE id = %s AND (owner_hash IS NULL OR owner_hash = %s)",
+            (dashboard_id, browser_identity.existing(request)),
+        ).fetchone()
+        dashboard = dashboards.get(conn, dashboard_id) if allowed else None
+    if not dashboard:
+        raise HTTPException(404, "dashboard not found")
+    try:
+        return memo.draft(dashboard)
+    except RuntimeError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(502, "couldn't draft the memo: " + str(exc)) from exc
 
 
 @app.delete("/api/dashboards/{dashboard_id}")

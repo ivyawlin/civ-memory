@@ -59,6 +59,20 @@ async function refresh() {
         };
         item.append(approve);
       }
+      if (doc.can_delete) {
+        const remove = document.createElement('button'); remove.textContent = 'Delete'; remove.style.marginLeft = '12px';
+        remove.onclick = async () => {
+          if (!confirm(`Permanently delete "${doc.title}" and its document data? This cannot be undone.`)) return;
+          remove.disabled = true;
+          try {
+            const result = await fetch(`/api/documents/${encodeURIComponent(doc.slug)}`, {method: 'DELETE'});
+            if (!result.ok) { let message = 'Delete failed. Please try again.'; try { message = (await result.json()).detail || message; } catch (_) {} throw new Error(message); }
+            status.textContent = 'Document deleted.';
+            await refresh();
+          } catch (error) { status.textContent = error.message; remove.disabled = false; }
+        };
+        item.append(remove);
+      }
       list.append(item);
     }
   } catch (error) { label.textContent = error.message; }
