@@ -39,13 +39,18 @@ INSERT INTO community_districts (cd, borough, number, name) VALUES
     (414, 'Queens', 14, 'The Rockaways');
 
 -- ---------------------------------------------------------------- 311 (erm2-nwe9)
-CREATE TABLE src_311_heat (
+-- One table for the whole 311 dataset, as the city holds it; Cube cubes slice it by
+-- complaint_type. Rows kept: Queens, the complaint types listed in civ/sync.py.
+CREATE TABLE src_311 (
     unique_key              TEXT PRIMARY KEY,
     created_date            TIMESTAMP,
     closed_date             TIMESTAMP,
+    agency                  TEXT,      -- e.g. HPD, DSNY, DOB
+    complaint_type          TEXT,      -- e.g. HEAT/HOT WATER, Dirty Condition, Scaffold Safety
     status                  TEXT,
-    descriptor              TEXT,      -- where: ENTIRE BUILDING / APARTMENT ONLY
-    descriptor_2            TEXT,      -- what: NO HEAT / NO HOT WATER / NO HEAT AND NO HOT WATER
+    descriptor              TEXT,      -- heat: where (ENTIRE BUILDING / APARTMENT ONLY)
+    descriptor_2            TEXT,      -- heat: what (NO HEAT / NO HOT WATER / NO HEAT AND NO HOT WATER)
+    location_type           TEXT,
     resolution_description  TEXT,
     community_board_raw     TEXT,      -- as published, e.g. '01 QUEENS'
     bbl                     VARCHAR(10),
@@ -55,8 +60,10 @@ CREATE TABLE src_311_heat (
     source_updated_at       TIMESTAMPTZ NOT NULL,  -- Socrata :updated_at
     synced_at               TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-CREATE INDEX ON src_311_heat (community_board_raw, created_date);
-CREATE INDEX ON src_311_heat (bbl);
+-- Every cube over this table filters on complaint_type. (No index on community_board_raw:
+-- Cube's community_district dimension wraps it in an expression, so one would go unused.)
+CREATE INDEX ON src_311 (complaint_type, created_date);
+CREATE INDEX ON src_311 (bbl);
 
 -- ---------------------------------------------------------------- HPD violations (wvxf-dwi5)
 CREATE TABLE src_hpd_violations (

@@ -1,6 +1,7 @@
 cubes:
   - name: heat_complaints
-    sql_table: public.src_311_heat
+    # src_311 holds several complaint types (civ/sync.py: COMPLAINT_TYPES_311); this cube is one.
+    sql: SELECT * FROM public.src_311 WHERE complaint_type = 'HEAT/HOT WATER'
     description: >
       311 service requests with complaint type HEAT/HOT WATER in Queens,
       created on or after 2023-11-19. Source: NYC Open Data erm2-nwe9.
