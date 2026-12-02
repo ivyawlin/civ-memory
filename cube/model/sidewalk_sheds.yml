@@ -1,0 +1,152 @@
+cubes:
+  - name: sidewalk_sheds
+    # One row per shed: a building's sidewalk shed permits (DOB NOW and legacy BIS) merged into
+    # runs. A permit starting within 31 days of the latest earlier expiration continues the shed.
+    # A renewal also continues it across a longer lapse, up to 365 days (the shed usually stays up
+    # while the owner renews late; most such lapses are under 180 days). Any other gap starts a
+    # new shed: e.g. a job signed off in 2019 and a new job in 2024 are two sheds. All permits on a lot are merged, so two
+    # sheds up at once on one lot count as one.
+    sql: >
+      WITH permits AS (
+        SELECT btrim(n.bbl::bigint::text) AS bbl, n.issued_date::date AS starts, n.expired_date::date AS ends,
+               (n.permit_status = 'Permit Issued') AS open_status,
+               (n.filing_reason ILIKE 'Renewal%') AS is_renewal,
+               concat_ws(' ', n.house_no, n.street_name) AS address,
+               CASE WHEN btrim(n.c_b_no) ~ '^[1-5][0-9][0-9]$' THEN btrim(n.c_b_no)::int END AS community_district,
+               'DOB NOW' AS system
+        FROM public.src_dob_now_permits n
+        WHERE n.bbl IS NOT NULL AND n.issued_date IS NOT NULL AND n.expired_date IS NOT NULL
+        UNION ALL
+        SELECT '4' || lpad(btrim(b.block)::bigint::text, 5, '0') || lpad(btrim(b.lot)::bigint::text, 4, '0'),
+               to_date(b.issuance_date, 'MM/DD/YYYY'), to_date(b.expiration_date, 'MM/DD/YYYY'),
+               (b.permit_status IN ('ISSUED', 'RE-ISSUED')),
+               (b.filing_status = 'RENEWAL'),
+               concat_ws(' ', b.house__, b.street_name),
+               CASE WHEN btrim(b.community_board) ~ '^[1-5][0-9][0-9]$' THEN btrim(b.community_board)::int END,
+               'BIS'
+        FROM public.src_dob_bis_permits b
+        WHERE btrim(b.block) ~ '^[0-9]+$' AND btrim(b.lot) ~ '^[0-9]+$'
+          AND b.issuance_date ~ '^[0-9][0-9]/[0-9][0-9]/[0-9][0-9][0-9][0-9]$'
+          AND b.expiration_date ~ '^[0-9][0-9]/[0-9][0-9]/[0-9][0-9][0-9][0-9]$'
+      ),
+      ordered AS (
+        SELECT *, max(ends) OVER (PARTITION BY bbl ORDER BY starts, ends
+                                  ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS prev_end
+        FROM permits
+      ),
+      runs AS (
+        SELECT *, sum(CASE WHEN prev_end IS NULL OR (starts > prev_end + 31 AND (NOT is_renewal OR starts > prev_end + 365)) THEN 1 ELSE 0 END)
+                    OVER (PARTITION BY bbl ORDER BY starts, ends ROWS UNBOUNDED PRECEDING) AS run_no
+        FROM ordered
+      )
+      SELECT bbl, run_no,
+             bbl || '-' || run_no AS shed_id,
+             min(starts) AS first_permitted,
+             max(ends) AS permitted_through,
+             bool_or(open_status AND ends >= (now() AT TIME ZONE 'America/New_York')::date) AS active,
+             CASE WHEN bool_or(open_status AND ends >= (now() AT TIME ZONE 'America/New_York')::date) THEN (now() AT TIME ZONE 'America/New_York')::date ELSE max(ends) END
+               - min(starts) AS duration_days,
+             count(*) AS permits,
+             string_agg(DISTINCT system, ', ') AS systems,
+             (array_agg(address ORDER BY starts DESC))[1] AS address,
+             (array_agg(community_district ORDER BY starts DESC) FILTER (WHERE community_district IS NOT NULL))[1] AS community_district
+      FROM runs
+      GROUP BY bbl, run_no
+    description: >
+      Sidewalk sheds in Queens, rebuilt from DOB sidewalk shed permits (DOB NOW rbx6-tga4 and
+      legacy BIS ipu4-2q9a, all years). One row per shed: a run of permits on one lot. A gap over
+      31 days after the last expiration starts a new shed, except that a renewal filed within a
+      year of a lapse continues the same one. A shed is active when it holds an issued, unexpired permit as
+      of the last sync.
+      CAVEAT TO STATE WHENEVER REPORTED: shed age is reconstructed from permit dates, not from
+      inspections. It assumes the shed stood from the first permit in the run until the last
+      permit expired (or until today if still active), including lapses of up to a year before a
+      renewal. A shed
+      taken down before its permit expired, or left up without any permit, is not visible here.
+
+    joins:
+      - name: community_districts
+        relationship: many_to_one
+        sql: "{sidewalk_sheds.community_district} = {community_districts.cd}"
+
+    measures:
+      - name: count
+        type: count
+        description: Number of sheds (runs of permits), active or not.
+      - name: active_count
+        type: count
+        filters:
+          - sql: "{CUBE}.active"
+        description: >
+          Sheds with an issued, unexpired permit as of the last sync.
+      - name: active_2_years_count
+        type: count
+        filters:
+          - sql: "{CUBE}.active AND {CUBE}.duration_days >= 730"
+        description: >
+          Active sheds that have stood for two years or more since their first permit.
+          CAVEAT TO STATE WHENEVER REPORTED: shed age is reconstructed from permit dates, not
+          from inspections; it assumes the shed stood from its first permit (allowing lapses of up
+          to a year before a renewal) until today, and misses sheds left up with no permit.
+      - name: average_active_age_days
+        type: avg
+        sql: "CASE WHEN {CUBE}.active THEN {CUBE}.duration_days END"
+        description: >
+          Average age in days of active sheds, from first permit to today.
+          CAVEAT TO STATE WHENEVER REPORTED: shed age is reconstructed from permit dates, not
+          from inspections; it assumes the shed stood from its first permit (allowing lapses of up
+          to a year before a renewal) until today, and misses sheds left up with no permit.
+      - name: max_active_age_days
+        type: max
+        sql: "CASE WHEN {CUBE}.active THEN {CUBE}.duration_days END"
+        description: >
+          Age in days of the oldest active shed.
+          CAVEAT TO STATE WHENEVER REPORTED: shed age is reconstructed from permit dates, not
+          from inspections; it assumes the shed stood from its first permit (allowing lapses of up
+          to a year before a renewal) until today, and misses sheds left up with no permit.
+      - name: buildings
+        type: count_distinct
+        sql: bbl
+        description: Distinct buildings (BBL) that have had a shed.
+
+    dimensions:
+      - name: shed_id
+        sql: shed_id
+        type: string
+        primary_key: true
+      - name: bbl
+        sql: bbl
+        type: string
+        description: Borough-block-lot, 10 digits.
+      - name: address
+        sql: address
+        type: string
+        description: Address on the shed's most recent permit.
+      - name: active
+        sql: active
+        type: boolean
+        description: True when the shed holds an issued, unexpired permit as of the last sync.
+      - name: duration_days
+        sql: duration_days
+        type: number
+        description: >
+          Days from the first permit to today (active sheds) or to the last permit's expiration
+          (others). CAVEAT TO STATE WHENEVER REPORTED: shed age is reconstructed from permit dates, not
+          from inspections; it assumes the shed stood from its first permit (allowing lapses of up
+          to a year before a renewal) until today, and misses sheds left up with no permit.
+      - name: first_permitted
+        sql: first_permitted
+        type: time
+        description: Issue date of the shed's first permit.
+      - name: permitted_through
+        sql: permitted_through
+        type: time
+        description: Expiration date of the shed's latest permit.
+      - name: permits
+        sql: permits
+        type: number
+        description: Number of permits and renewals in the run.
+      - name: community_district
+        sql: community_district
+        type: number
+        description: Community district on the shed's most recent permit.

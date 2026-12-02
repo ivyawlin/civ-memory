@@ -1,0 +1,234 @@
+cubes:
+  - name: building_profiles
+    # One row per Queens tax lot, with each source totalled per building in its own subquery
+    # before joining on BBL, so no source fans out another. Cross-agency building questions
+    # ("which buildings have X and Y") filter on these per-building dimensions.
+    sql: >
+      WITH lots AS (
+        SELECT left(btrim(p.bbl_raw), 10) AS bbl,
+               NULLIF(btrim(p.address), '') AS address,
+               CASE WHEN btrim(p.cd_raw) ~ '^[1-5][0-9][0-9]$' THEN btrim(p.cd_raw)::int END AS community_district,
+               CASE WHEN btrim(p.units_res) ~ '^[0-9]+([.][0-9]+)?$' THEN btrim(p.units_res)::numeric END AS residential_units
+        FROM public.src_pluto p  /* Queens only (the sync's filter). No WHERE: a regex filter here
+                                    makes Postgres estimate ~30 rows and choose nested-loop joins. */
+      ),
+      heat AS (
+        SELECT bbl, count(*) AS n FROM public.src_311
+        WHERE complaint_type = 'HEAT/HOT WATER' AND bbl IS NOT NULL GROUP BY bbl
+      ),
+      sanitation AS (
+        SELECT bbl, count(*) AS n FROM public.src_311
+        WHERE agency = 'DSNY' AND bbl IS NOT NULL GROUP BY bbl
+      ),
+      hpd AS (
+        SELECT bbl, count(*) AS n,
+               count(*) FILTER (WHERE violation_status = 'Open') AS open_n,
+               count(*) FILTER (WHERE violation_status = 'Open' AND class = 'C') AS open_c,
+               count(*) FILTER (WHERE nov_description ~ '27-20(29|31)') AS heat_n
+        FROM public.src_hpd_violations WHERE bbl IS NOT NULL GROUP BY bbl
+      ),
+      dsny AS (
+        SELECT bbl, count(*) AS n, count(*) FILTER (WHERE is_organics) AS organics_n,
+               sum(penalty_imposed) AS penalties
+        FROM ({dsny_summonses.sql()}) s WHERE bbl IS NOT NULL GROUP BY bbl
+      ),
+      sheds AS (
+        SELECT bbl, bool_or(active) AS active,
+               max(CASE WHEN active THEN duration_days END) AS active_days
+        FROM ({sidewalk_sheds.sql()}) r GROUP BY bbl
+      ),
+      regs AS (
+        SELECT bbl, registrationid, registrationenddate FROM (
+          SELECT '4' || lpad(block::bigint::text, 5, '0') || lpad(lot::bigint::text, 4, '0') AS bbl,
+                 registrationid, registrationenddate,
+                 max(registrationenddate) OVER (PARTITION BY block, lot) AS latest_end
+          FROM public.src_hpd_registrations
+          WHERE block BETWEEN 1 AND 99999 AND lot BETWEEN 1 AND 9999
+        ) r
+        WHERE registrationenddate = latest_end
+      ),
+      owners AS (
+        SELECT r.bbl,
+               string_agg(DISTINCT upper(CASE
+                 WHEN c.type = 'CorporateOwner' THEN NULLIF(btrim(c.corporationname), '')
+                 WHEN c.type IN ('IndividualOwner', 'JointOwner') THEN NULLIF(btrim(concat_ws(' ', c.firstname, c.lastname)), '')
+               END), '; ') AS owner,
+               string_agg(DISTINCT upper(CASE
+                 WHEN c.type = 'HeadOfficer' THEN NULLIF(btrim(concat_ws(' ', c.firstname, c.lastname)), '')
+               END), '; ') AS head_officer,
+               max(r.registrationenddate) AS registration_end
+        FROM regs r JOIN public.src_hpd_registration_contacts c ON c.registrationid = r.registrationid
+        GROUP BY r.bbl
+      )
+      SELECT l.bbl, l.address, l.community_district, l.residential_units,
+             coalesce(heat.n, 0) AS heat_complaints,
+             coalesce(sanitation.n, 0) AS sanitation_complaints,
+             coalesce(hpd.n, 0) AS hpd_violations,
+             coalesce(hpd.open_n, 0) AS hpd_open_violations,
+             coalesce(hpd.open_c, 0) AS hpd_open_class_c_violations,
+             coalesce(hpd.heat_n, 0) AS hpd_heat_violations,
+             coalesce(dsny.n, 0) AS dsny_summonses,
+             coalesce(dsny.organics_n, 0) AS dsny_organics_summonses,
+             coalesce(dsny.penalties, 0) AS dsny_penalties,
+             coalesce(sheds.active, false) AS shed_active,
+             sheds.active_days AS shed_active_days,
+             owners.owner, owners.head_officer, owners.registration_end
+      FROM lots l
+      LEFT JOIN heat ON heat.bbl = l.bbl
+      LEFT JOIN sanitation ON sanitation.bbl = l.bbl
+      LEFT JOIN hpd ON hpd.bbl = l.bbl
+      LEFT JOIN dsny ON dsny.bbl = l.bbl
+      LEFT JOIN sheds ON sheds.bbl = l.bbl
+      LEFT JOIN owners ON owners.bbl = l.bbl
+    description: >
+      One row per Queens tax lot (PLUTO), with each agency's records totalled for that building
+      over the synced window (from 2023-11-19; shed permits all years): 311 heat and DSNY
+      complaints, HPD violations, DSNY summonses, sidewalk sheds, and the owner and head officer
+      from the building's latest HPD registration. Use it for cross-agency building questions:
+      filter on the per-building dimensions (e.g. building_profiles.shed_active_days gte 730 and
+      building_profiles.hpd_open_violations gt 0), list buildings with dimensions such as
+      building_profiles.address, or count matching buildings with building_profiles.count.
+      AGENT: neighborhoods are not stored; use community_districts.name (e.g. Astoria is in
+      community district 1, "Astoria, Long Island City") and say that the district also covers
+      the other neighborhoods in its name. Only buildings with 3 or more apartments register
+      with HPD, so smaller buildings have no owner here.
+      AGENT: to compare landlords, group by building_profiles.head_officer (or owner) with measure
+      building_profiles.count and order by it, descending. Never count a landlord's buildings from
+      a list of buildings: lists stop at 200 rows (the result says truncated), so the counts would
+      be too low.
+      CAVEAT TO STATE WHENEVER REPORTED: the per-building totals cover the full synced window
+      (~3 years), with HPD open violations as of the last sync; date filters are not available
+      here. Query the source cubes (heat_complaints, hpd_violations, dsny_summonses,
+      sidewalk_sheds) for date ranges.
+
+    joins:
+      - name: community_districts
+        relationship: many_to_one
+        sql: "{building_profiles.community_district} = {community_districts.cd}"
+
+    measures:
+      - name: count
+        type: count
+        description: >
+          Number of buildings (tax lots) matching the query's filters.
+          CAVEAT TO STATE WHENEVER REPORTED: per-building totals cover the full synced window
+          (~3 years from 2023-11-19; HPD open status as of the last sync); no date filters here.
+          AGENT: to compare landlords, group by building_profiles.head_officer (or owner) with
+          building_profiles.count and order by it, descending. Never count a landlord's buildings
+          from a list of buildings: lists stop at 200 rows (the result says truncated).
+          AGENT: neighborhoods are not stored; filter on community_districts.name (Astoria is in
+          "Astoria, Long Island City", district 401) and say the district also covers the other
+          neighborhoods in its name.
+      - name: residential_units
+        type: sum
+        sql: residential_units
+        description: Residential units (PLUTO unitsres) in the matching buildings.
+      - name: owners
+        type: count_distinct
+        sql: owner
+        description: >
+          Distinct HPD-registered owners among the matching buildings, as registered (an LLC per
+          building counts separately).
+      - name: head_officers
+        type: count_distinct
+        sql: head_officer
+        description: >
+          Distinct HPD-registered head officers among the matching buildings. Landlords often hold
+          each building in its own LLC, so the head officer links buildings under one landlord
+          better than the owner name does.
+
+    dimensions:
+      - name: bbl
+        sql: bbl
+        type: string
+        primary_key: true
+        public: true
+        description: Borough-block-lot, 10 digits.
+      - name: address
+        sql: address
+        type: string
+        description: >
+          Lot address as published in PLUTO.
+          CAVEAT TO STATE WHENEVER REPORTED: per-building totals cover the full synced window
+          (~3 years from 2023-11-19; HPD open status as of the last sync); no date filters here.
+          AGENT: neighborhoods are not stored; filter on community_districts.name (Astoria is in
+          "Astoria, Long Island City", district 401) and say the district also covers the other
+          neighborhoods in its name.
+      - name: community_district
+        sql: community_district
+        type: number
+        description: PLUTO community district code (401-414).
+      - name: residential_units_count
+        sql: residential_units
+        type: number
+        description: Residential units in this building (PLUTO unitsres).
+      - name: heat_complaints
+        sql: heat_complaints
+        type: number
+        description: 311 HEAT/HOT WATER requests for this building since 2023-11-19.
+      - name: sanitation_complaints
+        sql: sanitation_complaints
+        type: number
+        description: 311 requests routed to DSNY for this building since 2023-11-19.
+      - name: hpd_violations
+        sql: hpd_violations
+        type: number
+        description: HPD violations (all classes, open and closed) inspected since 2023-11-19.
+      - name: hpd_open_violations
+        sql: hpd_open_violations
+        type: number
+        description: HPD violations inspected since 2023-11-19 that are open as of the last sync.
+      - name: hpd_open_class_c_violations
+        sql: hpd_open_class_c_violations
+        type: number
+        description: Open class C (immediately hazardous) HPD violations inspected since 2023-11-19.
+      - name: hpd_heat_violations
+        sql: hpd_heat_violations
+        type: number
+        description: HPD heat or hot-water violations (HMC 27-2029 / 27-2031) inspected since 2023-11-19.
+      - name: dsny_summonses
+        sql: dsny_summonses
+        type: number
+        description: DSNY summonses at this building heard at OATH, violation date since 2023-11-19.
+      - name: dsny_organics_summonses
+        sql: dsny_organics_summonses
+        type: number
+        description: Composting (organics) DSNY summonses at this building (see dsny_summonses.organics_count, including its caveat).
+      - name: dsny_penalties
+        sql: dsny_penalties
+        type: number
+        description: Penalties imposed by OATH on this building's DSNY summonses, in dollars.
+      - name: shed_active
+        sql: shed_active
+        type: boolean
+        description: True when the building has a sidewalk shed with an issued, unexpired permit.
+      - name: shed_active_days
+        sql: shed_active_days
+        type: number
+        description: >
+          Age in days of the building's active sidewalk shed, from its first permit. Empty when no
+          shed is active. 730 = two years. CAVEAT TO STATE WHENEVER REPORTED: shed age is reconstructed from permit dates, not
+          from inspections; it assumes the shed stood from its first permit (allowing lapses of up
+          to a year before a renewal) until today, and misses sheds left up with no permit.
+      - name: owner
+        sql: owner
+        type: string
+        description: >
+          Owner(s) on the building's latest HPD registration (corporate, individual or joint),
+          upper-cased, as registered (spelling variants are not merged). Only buildings with 3+
+          apartments register. AGENT: to compare landlords, group by building_profiles.head_officer (or owner) with
+          building_profiles.count and order by it, descending. Never count a landlord's buildings
+          from a list of buildings: lists stop at 200 rows (the result says truncated).
+      - name: head_officer
+        sql: head_officer
+        type: string
+        description: >
+          Head officer(s) on the building's latest HPD registration, upper-cased. Landlords often
+          hold each building in its own LLC, so this links a landlord's buildings better than the
+          owner name. AGENT: to compare landlords, group by building_profiles.head_officer (or owner) with
+          building_profiles.count and order by it, descending. Never count a landlord's buildings
+          from a list of buildings: lists stop at 200 rows (the result says truncated).
+      - name: registration_end
+        sql: registration_end
+        type: time
+        description: When the building's latest HPD registration expires (an expired date means the owner did not re-register).

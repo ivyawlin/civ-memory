@@ -24,12 +24,22 @@ def _headers() -> dict:
 
 
 @lru_cache(maxsize=1)
-def meta() -> Dict[str, dict]:
-    """Every queryable member ('cube.member') -> {'kind', 'type', 'description'}."""
+def _meta_json() -> dict:
     resp = requests.get(f"{config.CUBE_URL}/cubejs-api/v1/meta", headers=_headers(), timeout=30)
     resp.raise_for_status()
+    return resp.json()
+
+
+def cubes() -> Dict[str, str]:
+    """Every cube and view name -> its description (what it covers, its caveats)."""
+    return {c["name"]: c.get("description") or c.get("title") or "" for c in _meta_json()["cubes"]}
+
+
+@lru_cache(maxsize=1)
+def meta() -> Dict[str, dict]:
+    """Every queryable member ('cube.member') -> {'kind', 'type', 'description'}."""
     members = {}
-    for cube in resp.json()["cubes"]:
+    for cube in _meta_json()["cubes"]:
         for kind in ("measures", "dimensions"):
             for m in cube[kind]:
                 members[m["name"]] = {"kind": kind[:-1], "type": m.get("type"),

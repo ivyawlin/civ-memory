@@ -29,15 +29,17 @@ corpus .docx ── Gotenberg ──▶ PDFs ── civ/ingest.py ──▶ chun
 
 | Source | Dataset | Table | Status |
 |---|---|---|---|
-| 311 heat / hot water complaints | `erm2-nwe9` | `src_311_heat` | synced |
+| 311 complaints: heat/hot water, DSNY sanitation and organics, DOB scaffold and construction | `erm2-nwe9` | `src_311` | synced |
 | HPD housing violations | `wvxf-dwi5` | `src_hpd_violations` | synced |
 | PLUTO tax lots | `64uk-42ks` | `src_pluto` | synced |
 | Census tract population (ACS 5-year, 2020) | Census API | `src_census_tract_pop` | synced |
 | Tract → community district lookup | NYC Planning | `src_tract_cdta` | synced |
-| DOB sidewalk sheds, OATH/DSNY summonses | — | — | not yet |
+| OATH summonses issued by DSNY units | `jz4z-kudi` | `src_oath_hearings` | synced; cube `dsny_summonses` |
+| DOB sidewalk shed permits (DOB NOW and legacy BIS, all years) | `rbx6-tga4`, `ipu4-2q9a` | `src_dob_now_permits`, `src_dob_bis_permits` | synced; cube `sidewalk_sheds` |
+| HPD building registrations and their contacts (owners, agents) | `tesw-yqqr`, `feu5-w2e2` | `src_hpd_registrations`, `src_hpd_registration_contacts` | synced; owners in `building_profiles` |
 | Document corpus (96 curated summaries + original sources) | local, not in git | `documents`, `chunks` | ingested |
 
-Records from different agencies are linked by **community district** (for comparisons) and **BBL**, the borough-block-lot parcel ID (for building lookups).
+Cross-agency building questions ("buildings with a 2-year shed and open HPD violations", "are DSNY composting fines hitting the same landlords?") go through the `building_profiles` cube: one row per Queens tax lot with each agency's totals and the HPD-registered owner. Records from different agencies are linked by **community district** (for comparisons) and **BBL**, the borough-block-lot parcel ID (for building lookups).
 
 ## Setup
 
@@ -67,7 +69,7 @@ The schema is in `db/init/` (`001_core.sql`, `002_dashboards.sql`). Docker appli
 ## Load data
 
 ```bash
-uv run python -m civ.sync              # 311, HPD, PLUTO, tract lookup; first run backfills ~3 years (slow)
+uv run python -m civ.sync              # every dataset in civ/sync.py; first run backfills ~3 years (slow)
 uv run python -m civ.census            # Census population
 uv run python -m civ.ingest convert    # corpus .docx → PDF
 uv run python -m civ.ingest fetch-sources
@@ -76,7 +78,7 @@ uv run python -m civ.ingest load       # PDFs → chunks + embeddings
 
 The document corpus isn't in git. Put `Civ Memory – Queens Corpus (Nov 2026)/` in the repo root, or set `CIV_CORPUS_DIR`. On Neon, search and citations work without it. Opening a cited PDF still reads `corpus_pdf/` from your own disk, so run `civ.ingest convert` and `fetch-sources` locally if you want those links to work.
 
-Neon's free plan has 1 GB of storage and 100 compute-hours a month, and its compute sleeps after 5 idle minutes. Don't point anything that polls continuously at it, such as a health check or a CI job.
+The Neon project is on a paid plan (upgraded from the free plan's 1 GB in late Nov 2026; the data is about 1 GB), and its compute sleeps after 5 idle minutes. Don't point anything that polls continuously at it, such as a health check or a CI job.
 
 ## Run
 

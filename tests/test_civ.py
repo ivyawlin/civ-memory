@@ -109,11 +109,35 @@ def test_build_cube_query_translates_time_dimension(monkeypatch):
     assert q["limit"] == tools.MAX_ROWS
 
 
+def test_build_cube_query_passes_order_and_set_filters(monkeypatch):
+    meta = {**FAKE_META, "building_profiles.address": {}, "building_profiles.shed_active_days": {},
+            "building_profiles.owner": {}}
+    monkeypatch.setattr(tools.cube, "meta", lambda: meta)
+    q = tools.build_cube_query(
+        dimensions=["building_profiles.address"],
+        filters=[{"member": "building_profiles.shed_active_days", "operator": "gte", "values": ["730"]},
+                 {"member": "building_profiles.owner", "operator": "set", "values": ["ignored"]}],
+        order=[{"member": "building_profiles.shed_active_days", "direction": "desc"}],
+    )
+    assert q["measures"] == []
+    assert q["filters"][1] == {"member": "building_profiles.owner", "operator": "set"}
+    assert q["order"] == [["building_profiles.shed_active_days", "desc"]]
+
+
+def test_build_cube_query_validates_order_members_and_needs_a_member(monkeypatch):
+    monkeypatch.setattr(tools.cube, "meta", lambda: FAKE_META)
+    with pytest.raises(ValueError, match="made_up"):
+        tools.build_cube_query(measures=["heat_complaints.count"],
+                               order=[{"member": "heat_complaints.made_up", "direction": "asc"}])
+    with pytest.raises(ValueError, match="at least one"):
+        tools.build_cube_query()
+
+
 def test_datasets_for_sql_reads_source_tables():
-    generated = ('FROM public.src_311_heat AS "h" LEFT JOIN public.community_districts AS "d" '
+    generated = ('FROM (SELECT * FROM public.src_311 WHERE complaint_type = \'HEAT/HOT WATER\') AS "h" LEFT JOIN public.community_districts AS "d" '
                  'ON 1=1 ... FROM public.src_pluto AS "p" ... public.src_census_tract_pop p '
                  'LEFT JOIN public.src_tract_cdta e')
-    assert tools.datasets_for_sql(generated) == ["311_heat", "census_acs5", "pluto", "tract_cdta"]
+    assert tools.datasets_for_sql(generated) == ["311", "census_acs5", "pluto", "tract_cdta"]
     assert "census_dec2020" in tools.datasets_for_sql(generated + " WHERE p.source = '2020/dec/pl:P1_001N'")
 
 
@@ -134,3 +158,48 @@ def test_remote_cube_refuses_the_published_dev_secret(monkeypatch):
         cube._headers()
     monkeypatch.setattr(config, "CUBEJS_API_SECRET", "a-private-secret")
     assert "Authorization" in cube._headers()
+
+
+class _FakeCompletions:
+    """Replays scripted model messages, recording nothing."""
+    def __init__(self, messages):
+        self.messages = list(messages)
+
+    def create(self, **kwargs):
+        from types import SimpleNamespace
+        msg, finish = self.messages.pop(0)
+        return SimpleNamespace(choices=[SimpleNamespace(message=msg, finish_reason=finish)],
+                               usage=SimpleNamespace(prompt_tokens=1, completion_tokens=1))
+
+
+def _msg(content, tool_calls=None, finish="stop"):
+    from openai.types.chat import ChatCompletionMessage
+    return ChatCompletionMessage(role="assistant", content=content, tool_calls=tool_calls), finish
+
+
+def _fake_agent(monkeypatch, messages):
+    from types import SimpleNamespace
+    from civ import agent
+    fake = _FakeCompletions(messages)
+    monkeypatch.setattr(agent, "_client", lambda: SimpleNamespace(chat=SimpleNamespace(completions=fake)))
+    monkeypatch.setattr(agent, "_log_call", lambda *a, **k: {"input_tokens": 1, "output_tokens": 1,
+                                                            "claude_equiv_usd": 0, "provider_usd": 0})
+    monkeypatch.setattr(agent, "_log_tool", lambda *a, **k: None)
+    return agent
+
+
+def test_answer_written_alongside_a_tool_call_is_kept_when_the_last_message_is_empty(monkeypatch, test_db_url):
+    from openai.types.chat import ChatCompletionMessageToolCall
+    offer = ChatCompletionMessageToolCall(id="c1", type="function", function={
+        "name": "offer_dashboard", "arguments": '{"issue_title": "Sheds in Astoria"}'})
+    agent = _fake_agent(monkeypatch, [_msg("Four buildings match [M1].", [offer]), _msg("")])
+    result = agent.run("system", "q", None, [], lambda *a: {})
+    assert result["answer"] == "Four buildings match [M1]."
+    assert [o["issue_title"] for o in result["offers"]] == ["Sheds in Astoria"]
+
+
+def test_answer_cut_off_at_the_token_limit_says_so(monkeypatch, test_db_url):
+    agent = _fake_agent(monkeypatch, [_msg("Gary Wollan heads 28 buildings, and so one person's", finish="length")])
+    result = agent.run("system", "q", None, [], lambda *a: {})
+    assert result["answer"].endswith(agent.CUT_OFF_NOTE)
+    assert result["answer"].startswith("Gary Wollan heads 28 buildings")
