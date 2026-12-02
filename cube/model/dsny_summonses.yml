@@ -1,0 +1,104 @@
+cubes:
+  - name: dsny_summonses
+    # OATH publishes block and lot but no BBL; the sync keeps Queens only, so the borough is 4.
+    # The community district comes through the join to pluto_lots on that BBL.
+    sql: >
+        SELECT o.*,
+          CASE WHEN btrim(o.violation_location_block_no) ~ '^[0-9]+$'
+                AND btrim(o.violation_location_lot_no) ~ '^[0-9]+$'
+                AND btrim(o.violation_location_block_no)::bigint BETWEEN 1 AND 99999
+                AND btrim(o.violation_location_lot_no)::bigint BETWEEN 1 AND 9999
+               THEN '4' || lpad(btrim(o.violation_location_block_no)::bigint::text, 5, '0')
+                        || lpad(btrim(o.violation_location_lot_no)::bigint::text, 4, '0') END AS bbl,
+          concat_ws(' | ', o.charge_1_code_description, o.charge_2_code_description,
+                    o.charge_3_code_description) ~* 'ORGANIC|YARD WASTE' AS is_organics
+        FROM public.src_oath_hearings o
+    description: >
+      Summonses issued in Queens by DSNY units (enforcement agents, sanitation police, recycling,
+      vendor and commercial-waste enforcement) and heard at OATH, with violation date on or after
+      2023-11-19. Source: NYC Open Data jz4z-kudi (OATH Hearings Division case status).
+      One row per summons. About 99% carry a block and lot, which gives the building (BBL) and,
+      through PLUTO, the community district (group by community_districts.name).
+
+    joins:
+      # Group by community_districts.name through PLUTO: dsny_summonses -> pluto_lots -> community_districts.
+      - name: pluto_lots
+        relationship: many_to_one
+        sql: "{dsny_summonses.bbl} = {pluto_lots.bbl}"
+
+    measures:
+      - name: count
+        type: count
+        description: Number of DSNY summonses.
+      - name: organics_count
+        type: count
+        filters:
+          - sql: "{CUBE}.is_organics"
+        description: >
+          Composting (organics) summonses: a charge for failing to separate or recycle organic
+          waste or leaf and yard waste (e.g. FAIL TO RECYCLE ORGANIC WASTE 1-8 DWELLING UNITS),
+          or for organics signage, labels or carter stickers.
+          CAVEAT TO STATE WHENEVER REPORTED: organics ticketing came in bursts, not steadily:
+          about 1,500 in April 2025, very few from May 2025 to February 2026, then about 16,000
+          from April to September 2026. Totals over the whole window mostly reflect 2026. Give
+          the date range, and query by month (time dimension dsny_summonses.violation_date) to
+          show the pattern.
+      - name: buildings
+        type: count_distinct
+        sql: bbl
+        description: Distinct buildings (BBL) with at least one DSNY summons.
+      - name: organics_buildings
+        type: count_distinct
+        sql: "CASE WHEN {CUBE}.is_organics THEN {CUBE}.bbl END"
+        description: Distinct buildings (BBL) with at least one composting (organics) summons.
+      - name: penalty_imposed
+        type: sum
+        sql: penalty_imposed
+        description: Penalties imposed by OATH, in dollars (zero or empty while a case is open or if dismissed).
+      - name: paid_amount
+        type: sum
+        sql: paid_amount
+        description: Amount paid, in dollars.
+      - name: defaulted_count
+        type: count
+        filters:
+          - sql: "{CUBE}.hearing_result = 'DEFAULTED'"
+        description: Summonses where the respondent did not appear and was found in default.
+
+    dimensions:
+      - name: ticket_number
+        sql: ticket_number
+        type: string
+        primary_key: true
+      - name: violation_date
+        sql: violation_date
+        type: time
+        description: Date of the violation.
+      - name: issuing_agency
+        sql: issuing_agency
+        type: string
+        description: DSNY unit that wrote the summons, as published (e.g. SANITATION OTHERS, DOS - ENFORCEMENT AGENTS).
+      - name: charge
+        sql: charge_1_code_description
+        type: string
+        description: First charge on the summons, as published.
+      - name: is_organics
+        sql: is_organics
+        type: boolean
+        description: True for a composting (organics) summons (see organics_count).
+      - name: hearing_result
+        sql: hearing_result
+        type: string
+        description: OATH hearing result (e.g. IN VIOLATION, DISMISSED, DEFAULTED; empty if not heard, often because it was paid).
+      - name: respondent
+        sql: respondent_last_name
+        type: string
+        description: Respondent named on the summons (a person or company, as published in OATH's respondent_last_name field).
+      - name: address
+        sql: "concat_ws(' ', {CUBE}.violation_location_house, {CUBE}.violation_location_street_name)"
+        type: string
+        description: Violation address as published.
+      - name: bbl
+        sql: bbl
+        type: string
+        description: Borough-block-lot, 10 digits, built from OATH's block and lot.

@@ -1,0 +1,85 @@
+cubes:
+  - name: sanitation_complaints
+    # src_311 holds several complaint types (civ/sync.py: COMPLAINT_TYPES_311); DSNY's are these.
+    sql: SELECT * FROM public.src_311 WHERE agency = 'DSNY'
+    description: >
+      311 service requests routed to DSNY (Sanitation) in Queens, created on or after 2023-11-19:
+      dirty conditions, missed collections (including compost), illegal dumping, disposal,
+      litter baskets, dumpsters, street sweeping, lot conditions, sanitation workers or vehicles.
+      Source: NYC Open Data erm2-nwe9. One row per request.
+
+    joins:
+      - name: community_districts
+        relationship: many_to_one
+        sql: "{sanitation_complaints.community_district} = {community_districts.cd}"
+
+    measures:
+      - name: count
+        type: count
+        description: Number of 311 requests routed to DSNY.
+      - name: buildings
+        type: count_distinct
+        sql: bbl
+        description: Distinct buildings (BBL) with at least one DSNY request.
+      - name: missed_compost_count
+        type: count
+        filters:
+          - sql: "{CUBE}.complaint_type = 'Missed Collection' AND {CUBE}.descriptor = 'Compost'"
+        description: Missed curbside compost (organics) collections reported to 311.
+      - name: missed_collection_count
+        type: count
+        filters:
+          - sql: "{CUBE}.complaint_type = 'Missed Collection'"
+        description: Missed collections of any material (trash, recycling, compost, bulk).
+      - name: dirty_condition_count
+        type: count
+        filters:
+          - sql: "{CUBE}.complaint_type IN ('Dirty Condition', 'Dirty Conditions')"
+        description: Dirty sidewalk, street or lot conditions reported to 311.
+      - name: illegal_dumping_count
+        type: count
+        filters:
+          - sql: "{CUBE}.complaint_type = 'Illegal Dumping'"
+        description: Illegal dumping reported to 311.
+      - name: disposal_complaint_count
+        type: count
+        filters:
+          - sql: "{CUBE}.complaint_type IN ('Residential Disposal Complaint', 'Commercial Disposal Complaint', 'Institution Disposal Complaint')"
+        description: >
+          Complaints that a residence, business or institution set out or stored its waste
+          improperly (Residential / Commercial / Institution Disposal Complaint).
+
+    dimensions:
+      - name: unique_key
+        sql: unique_key
+        type: string
+        primary_key: true
+      - name: community_district
+        # Same parsing as heat_complaints: '01 QUEENS' -> 401; anything else is NULL.
+        sql: >
+          (CASE substring(upper(btrim({CUBE}.community_board_raw))
+                          from '^[0-9][0-9]? (MANHATTAN|BRONX|BROOKLYN|QUEENS|STATEN ISLAND)$')
+             WHEN 'MANHATTAN' THEN 100 WHEN 'BRONX' THEN 200 WHEN 'BROOKLYN' THEN 300
+             WHEN 'QUEENS' THEN 400 WHEN 'STATEN ISLAND' THEN 500 END)
+          + substring(btrim({CUBE}.community_board_raw) from '^([0-9][0-9]?) ')::int
+        type: number
+        description: PLUTO-style community district code derived from 311's community_board field.
+      - name: created_date
+        sql: created_date
+        type: time
+        description: When the request was filed.
+      - name: complaint_type
+        sql: complaint_type
+        type: string
+        description: 311 complaint type, e.g. Dirty Condition, Missed Collection, Illegal Dumping.
+      - name: descriptor
+        sql: descriptor
+        type: string
+        description: 311 descriptor, e.g. Compost or Trash for a Missed Collection.
+      - name: status
+        sql: status
+        type: string
+      - name: bbl
+        sql: bbl
+        type: string
+        description: Borough-block-lot, 10 digits.

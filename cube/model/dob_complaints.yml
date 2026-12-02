@@ -1,0 +1,59 @@
+cubes:
+  - name: dob_complaints
+    sql: SELECT * FROM public.src_311 WHERE agency = 'DOB'
+    description: >
+      311 service requests routed to DOB (Buildings) in Queens, created on or after 2023-11-19,
+      complaint types General Construction/Plumbing and Scaffold Safety only (not elevators,
+      boilers or other DOB types). Source: NYC Open Data erm2-nwe9. One row per request.
+
+    joins:
+      - name: community_districts
+        relationship: many_to_one
+        sql: "{dob_complaints.community_district} = {community_districts.cd}"
+
+    measures:
+      - name: count
+        type: count
+        description: Number of 311 General Construction/Plumbing and Scaffold Safety requests routed to DOB.
+      - name: sidewalk_shed_count
+        type: count
+        filters:
+          - sql: "{CUBE}.descriptor ILIKE 'Sidewalk Shed%'"
+        description: >
+          Complaints about a sidewalk shed or pipe scaffold being inadequate, defective or missing
+          (311 descriptor "Sidewalk Shed/Pipe Scafford - Inadequate Defective/None"). Complaints
+          that a shed has stayed up too long have no 311 category of their own.
+      - name: buildings
+        type: count_distinct
+        sql: bbl
+        description: Distinct buildings (BBL) with at least one of these DOB requests.
+
+    dimensions:
+      - name: unique_key
+        sql: unique_key
+        type: string
+        primary_key: true
+      - name: community_district
+        sql: >
+          (CASE substring(upper(btrim({CUBE}.community_board_raw))
+                          from '^[0-9][0-9]? (MANHATTAN|BRONX|BROOKLYN|QUEENS|STATEN ISLAND)$')
+             WHEN 'MANHATTAN' THEN 100 WHEN 'BRONX' THEN 200 WHEN 'BROOKLYN' THEN 300
+             WHEN 'QUEENS' THEN 400 WHEN 'STATEN ISLAND' THEN 500 END)
+          + substring(btrim({CUBE}.community_board_raw) from '^([0-9][0-9]?) ')::int
+        type: number
+        description: PLUTO-style community district code derived from 311's community_board field.
+      - name: created_date
+        sql: created_date
+        type: time
+        description: When the request was filed.
+      - name: descriptor
+        sql: descriptor
+        type: string
+      - name: incident_address
+        sql: incident_address
+        type: string
+        description: Address given in the complaint.
+      - name: bbl
+        sql: bbl
+        type: string
+        description: Borough-block-lot, 10 digits.

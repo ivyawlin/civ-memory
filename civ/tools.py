@@ -11,7 +11,12 @@ MAX_ROWS = 200
 
 # Source table -> sync dataset, for the data-as-of date shown with every number.
 TABLE_DATASETS = {
-    "src_311_heat": "311_heat",
+    "src_311": "311",
+    "src_oath_hearings": "oath_hearings",
+    "src_dob_now_permits": "dob_now_permits",
+    "src_dob_bis_permits": "dob_bis_permits",
+    "src_hpd_registrations": "hpd_registrations",
+    "src_hpd_registration_contacts": "hpd_registration_contacts",
     "src_hpd_violations": "hpd_violations",
     "src_pluto": "pluto",
     "src_census_tract_pop": "census_acs5",  # also census_dec2020; both share one table
@@ -24,8 +29,17 @@ TOOL_SCHEMAS = [
         "function": {
             "name": "query_metrics",
             "description": (
-                "Query verified metrics from the semantic layer (311 heat complaints, HPD violations, "
-                "by Queens community district and time). Use this for every number you report. "
+                "Query verified metrics from the semantic layer for Queens: 311 heat complaints "
+                "(heat_complaints), 311 DSNY sanitation complaints (sanitation_complaints), 311 DOB "
+                "construction and sidewalk-shed complaints (dob_complaints), HPD violations "
+                "(hpd_violations), DSNY summonses heard at OATH incl. composting/organics "
+                "(dsny_summonses), sidewalk sheds rebuilt from DOB permits (sidewalk_sheds), by "
+                "community district (community_districts.name) and time. Use this for every number you report. "
+                "For questions about specific buildings across agencies (e.g. buildings with a long-running "
+                "shed AND open HPD violations, or buildings fined by DSNY that also have HPD violations, "
+                "and their owners), use building_profiles: one row per building with per-building totals "
+                "as dimensions; filter on them (operators gt/gte/lt/lte), list buildings with dimensions such as "
+                "building_profiles.address, sort with order, or count matches with building_profiles.count. "
                 "To compare districts, use the district_comparison view with dimension "
                 "district_comparison.name. Prefer rates over raw counts when comparing districts of "
                 "different size: e.g. district_comparison.heat_complaints_per_1k_units, "
@@ -58,14 +72,28 @@ TOOL_SCHEMAS = [
                             "type": "object",
                             "properties": {
                                 "member": {"type": "string"},
-                                "operator": {"type": "string", "enum": ["equals", "notEquals", "gt", "lt", "contains"]},
-                                "values": {"type": "array", "items": {"type": "string"}},
+                                "operator": {"type": "string", "enum": ["equals", "notEquals", "gt", "gte", "lt", "lte",
+                                                                        "contains", "set", "notSet"]},
+                                "values": {"type": "array", "items": {"type": "string"},
+                                           "description": "Omit for set / notSet (has a value / is empty)."},
                             },
-                            "required": ["member", "operator", "values"],
+                            "required": ["member", "operator"],
+                        },
+                    },
+                    "order": {
+                        "type": "array",
+                        "description": "Sort rows, e.g. [{\"member\": \"building_profiles.shed_active_days\", \"direction\": \"desc\"}].",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "member": {"type": "string"},
+                                "direction": {"type": "string", "enum": ["asc", "desc"]},
+                            },
+                            "required": ["member", "direction"],
                         },
                     },
                 },
-                "required": ["measures"],
+                "required": [],
             },
         },
     },
@@ -73,7 +101,8 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "list_metrics",
-            "description": "List every metric and dimension in the semantic layer with its definition.",
+            "description": ("List every cube (with what it covers and how to use it) and every metric and "
+                            "dimension with its definition."),
             "parameters": {"type": "object", "properties": {}},
         },
     },
@@ -101,15 +130,22 @@ TOOL_SCHEMAS = [
 
 
 def list_metrics() -> dict:
-    return {"members": cube.meta()}
+    """Cube descriptions say what each cube covers and how to use it; member descriptions
+    define each metric. Both come from this repo's model and are trusted."""
+    return {"cubes": cube.cubes(), "members": cube.meta()}
 
 
-def build_cube_query(measures: List[str], dimensions: Optional[List[str]] = None,
+def build_cube_query(measures: Optional[List[str]] = None, dimensions: Optional[List[str]] = None,
                      time_dimension: Optional[dict] = None,
-                     filters: Optional[List[dict]] = None) -> dict:
+                     filters: Optional[List[dict]] = None,
+                     order: Optional[List[dict]] = None) -> dict:
     """Validate member names and translate tool input to a Cube query."""
+    measures = list(measures or [])
+    if not measures and not dimensions:
+        raise ValueError("Give at least one measure or dimension.")
     known = cube.meta()
-    names = list(measures) + list(dimensions or []) + [f["member"] for f in filters or []]
+    names = (measures + list(dimensions or []) + [f["member"] for f in filters or []]
+             + [o["member"] for o in order or []])
     if time_dimension:
         names.append(time_dimension["dimension"])
     unknown = [n for n in names if n not in known]
@@ -118,7 +154,10 @@ def build_cube_query(measures: List[str], dimensions: Optional[List[str]] = None
 
     q = {"measures": measures, "dimensions": dimensions or [], "limit": MAX_ROWS}
     if filters:
-        q["filters"] = filters
+        q["filters"] = [{k: v for k, v in f.items() if k != "values" or f["operator"] not in ("set", "notSet")}
+                        for f in filters]
+    if order:
+        q["order"] = [[o["member"], o.get("direction", "desc")] for o in order]
     if time_dimension:
         td = {"dimension": time_dimension["dimension"]}
         if time_dimension.get("date_range"):
