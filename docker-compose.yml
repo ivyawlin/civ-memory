@@ -40,6 +40,30 @@ services:
       postgres:
         condition: service_healthy
 
+  # A second Cube for model changes. The cube service above reloads cube/model on every save and
+  # serves the hosted app, and one YAML error stops the whole model compiling. So edit a copy:
+  #   rm -rf cube-dev && cp -R cube cube-dev && docker compose --profile dev up -d cube-dev
+  # edit cube-dev/model, query it with CUBE_URL=http://localhost:4001, test it with
+  # CIV_TEST_CUBE_MODEL=cube-dev/model uv run pytest tests/test_cube_sql.py, then copy the
+  # files into cube/model and restart the API (it caches Cube's /meta).
+  cube-dev:
+    image: cubejs/cube:v1.7.50
+    profiles: ["dev"]
+    ports:
+      - "127.0.0.1:4001:4000"
+    environment:
+      CUBEJS_DB_TYPE: postgres
+      CUBEJS_DB_HOST: ${CUBE_DB_HOST:-postgres}
+      CUBEJS_DB_PORT: ${CUBE_DB_PORT:-5432}
+      CUBEJS_DB_NAME: ${CUBE_DB_NAME:-civ_memory}
+      CUBEJS_DB_USER: ${CUBE_DB_USER:-civ}
+      CUBEJS_DB_PASS: ${CUBE_DB_PASS:-${POSTGRES_PASSWORD:-civ}}
+      CUBEJS_DB_SSL: ${CUBE_DB_SSL:-false}
+      CUBEJS_API_SECRET: ${CUBEJS_API_SECRET:-dev-only-secret-change-me-0123456789abcdef}
+      CUBEJS_DEV_MODE: "true"
+    volumes:
+      - ./cube-dev:/cube/conf
+
   # Document conversion (LibreOffice). Used once to turn the .docx corpus into PDFs.
   gotenberg:
     image: gotenberg/gotenberg:8.17.3

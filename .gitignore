@@ -233,3 +233,6 @@ corpus_pdf/
 
 # Local environment variables
 .env
+
+# Scratch copy of cube/ for testing model changes (docker compose --profile dev)
+cube-dev/
