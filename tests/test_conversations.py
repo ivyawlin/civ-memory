@@ -28,7 +28,7 @@ def client(monkeypatch, test_db_url):
 
     calls = []
 
-    def fake_ask(question, history=None):
+    def fake_ask(question, history=None, owner_hash=None):
         calls.append({"question": question, "history": list(history or [])})
         if question == "fail":
             raise RuntimeError("model unavailable")
@@ -37,7 +37,8 @@ def client(monkeypatch, test_db_url):
                 "passages": {}, "trace": [], "cost": {}}
 
     monkeypatch.setattr(api.agent, "ask", fake_ask)
-    c = TestClient(api.app)
+    c = TestClient(api.app, base_url="https://testserver")
+    c.get('/')
     c.calls = calls
     created = []
     c.created = created

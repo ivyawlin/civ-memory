@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Documents · Civ Memory</title>
+  <style>
+    body { font: 16px system-ui, sans-serif; color: #222; background: #f6f6f4; margin: 0; }
+    main { max-width: 760px; margin: 40px auto; padding: 0 20px; }
+    a { color: #245b81; } .card { background: white; padding: 22px; border: 1px solid #ddd; border-radius: 12px; margin: 20px 0; }
+    button { background: #222; color: white; border: 0; border-radius: 6px; padding: 10px 16px; cursor: pointer; }
+    button:disabled { opacity: .5; } li { padding: 9px 0; border-bottom: 1px solid #eee; }
+    .file-picker { display: inline-block; background: #eee; border: 1px solid #aaa; border-radius: 6px; padding: 9px 14px; cursor: pointer; }
+    .file-picker:focus-within { outline: 2px solid #245b81; outline-offset: 2px; }
+    .file-picker input { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    #filename { margin: 0 12px; overflow-wrap: anywhere; }
+    progress { width: 100%; margin-top: 12px; } #status { white-space: pre-wrap; }
+  </style>
+</head>
+<body><main>
+  <a href="/">← Back to chat</a>
+  <h1>Documents</h1>
+  <section class="card"><h2>Upload a PDF</h2>
+    <p>Text-based PDF only, up to 4 MB. New documents are pending review and are not used in answers until approved.</p>
+    <form id="upload"><label class="file-picker">Choose file<input id="file" type="file" accept="application/pdf,.pdf" required></label><span id="filename">No file chosen</span>
+      <button id="submit" type="submit">Upload</button></form>
+    <progress id="progress" hidden></progress><p id="status" role="status"></p>
+  </section>
+  <section class="card"><h2>All documents</h2><p id="reviewer">Checking reviewer access…</p><p id="list-status">Loading…</p><ul id="list"></ul></section>
+</main><script>
+const form = document.querySelector('#upload'), file = document.querySelector('#file');
+const status = document.querySelector('#status'), progress = document.querySelector('#progress');
+const button = document.querySelector('#submit'), list = document.querySelector('#list');
+const filename = document.querySelector('#filename');
+let reviewer = null;
+file.addEventListener('change', () => { filename.textContent = file.files[0]?.name || 'No file chosen'; });
+async function refresh() {
+  const label = document.querySelector('#list-status');
+  try {
+    const response = await fetch('/api/documents');
+    if (!response.ok) throw new Error('Could not load documents.');
+    const docs = await response.json(); list.replaceChildren();
+    label.textContent = docs.length ? `${docs.length} documents` : 'No documents yet.';
+    for (const doc of docs) {
+      const item = document.createElement('li'), link = document.createElement('a');
+      link.href = `/pdf/${encodeURIComponent(doc.slug)}`; link.target = '_blank'; link.rel = 'noopener noreferrer';
+      link.textContent = doc.title; const review = {pending: 'Pending review', approved: 'Approved', legacy: 'Existing document'};
+      item.append(link, ` · ${doc.page_count} pages · ${review[doc.review_status] || 'Review status unavailable'}`);
+      if (reviewer && doc.review_status === 'pending') {
+        const approve = document.createElement('button'); approve.textContent = 'Approve'; approve.style.marginLeft = '12px';
+        approve.onclick = async () => {
+          if (!confirm(`Approve "${doc.title}" for use in answers?`)) return;
+          approve.disabled = true;
+          try {
+            const result = await fetch(`/api/documents/${encodeURIComponent(doc.slug)}/approve`, {method: 'POST'});
+            if (!result.ok) throw new Error('Approval failed. Please sign in again or contact the administrator.');
+            await refresh();
+          } catch (error) { status.textContent = error.message; approve.disabled = false; }
+        };
+        item.append(approve);
+      }
+      if (doc.can_delete) {
+        const remove = document.createElement('button'); remove.textContent = 'Delete'; remove.style.marginLeft = '12px';
+        remove.onclick = async () => {
+          if (!confirm(`Permanently delete "${doc.title}" and its document data? This cannot be undone.`)) return;
+          remove.disabled = true;
+          try {
+            const result = await fetch(`/api/documents/${encodeURIComponent(doc.slug)}`, {method: 'DELETE'});
+            if (!result.ok) { let message = 'Delete failed. Please try again.'; try { message = (await result.json()).detail || message; } catch (_) {} throw new Error(message); }
+            status.textContent = 'Document deleted.';
+            await refresh();
+          } catch (error) { status.textContent = error.message; remove.disabled = false; }
+        };
+        item.append(remove);
+      }
+      list.append(item);
+    }
+  } catch (error) { label.textContent = error.message; }
+}
+form.addEventListener('submit', (event) => {
+  event.preventDefault(); const selected = file.files[0]; if (!selected) return;
+  if (selected.size > 4 * 1024 * 1024) { status.textContent = 'Please choose a PDF no larger than 4 MB.'; return; }
+  button.disabled = true; progress.hidden = false; progress.removeAttribute('value');
+  status.textContent = 'Uploading: 0%';
+  const request = new XMLHttpRequest();
+  request.open('POST', `/api/documents?filename=${encodeURIComponent(selected.name)}`);
+  request.setRequestHeader('Content-Type', 'application/pdf');
+  request.upload.onprogress = (e) => { if (e.lengthComputable) { progress.max = e.total; progress.value = e.loaded; status.textContent = `Uploading: ${Math.round(e.loaded / e.total * 100)}%`; } };
+  request.upload.onload = () => { progress.removeAttribute('value'); status.textContent = 'Upload complete. Processing document…'; };
+  request.onload = () => {
+    button.disabled = false; progress.hidden = true;
+    if (request.status >= 200 && request.status < 300) { status.textContent = 'Document uploaded and pending review. It will not be used in answers until approved.'; form.reset(); filename.textContent = 'No file chosen'; refresh(); }
+    else { let message = 'Upload failed. Please try again.'; try { message = JSON.parse(request.responseText).detail || message; } catch (_) {} status.textContent = message; }
+  };
+  request.onerror = () => { button.disabled = false; progress.hidden = true; status.textContent = 'Connection failed. Please try again.'; };
+  request.send(selected);
+});
+async function init() {
+  const label = document.querySelector('#reviewer');
+  try {
+    const response = await fetch('/api/reviewer');
+    if (response.ok) { reviewer = await response.json(); label.textContent = `Signed in as reviewer: ${reviewer.login}`; }
+    else if (response.status === 503) { label.textContent = 'Reviewer sign-in is not configured yet.'; }
+    else { label.replaceChildren('Reviewer? '); const link = document.createElement('a'); link.href = '/auth/github/login'; link.textContent = 'Sign in with GitHub'; label.append(link); }
+  } catch (_) { label.textContent = 'Reviewer sign-in is unavailable.'; }
+  await refresh();
+}
+init();
+</script></body></html>

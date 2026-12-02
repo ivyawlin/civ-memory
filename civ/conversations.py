@@ -24,9 +24,9 @@ def title_from(question: str) -> str:
     return cut + "…"
 
 
-def create(conn, first_question: str) -> str:
-    return conn.execute("INSERT INTO conversations (title) VALUES (%s) RETURNING id",
-                        (title_from(first_question),)).fetchone()[0]
+def create(conn, first_question: str, owner_hash: Optional[str] = None) -> str:
+    return conn.execute("INSERT INTO conversations (title, owner_hash) VALUES (%s, %s) RETURNING id",
+                        (title_from(first_question), owner_hash)).fetchone()[0]
 
 
 def exists(conn, conversation_id: str) -> bool:
@@ -34,11 +34,11 @@ def exists(conn, conversation_id: str) -> bool:
                         (conversation_id,)).fetchone() is not None
 
 
-def list_all(conn) -> List[dict]:
+def list_all(conn, owner_hash: Optional[str] = None) -> List[dict]:
     rows = conn.execute("""
         SELECT id, title, created_at, updated_at FROM conversations
-        ORDER BY updated_at DESC, id
-    """).fetchall()
+        WHERE owner_hash IS NULL OR owner_hash = %s ORDER BY updated_at DESC, id
+    """, (owner_hash,)).fetchall()
     return [dict(zip(["id", "title", "created_at", "updated_at"], r)) for r in rows]
 
 

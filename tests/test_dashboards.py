@@ -155,7 +155,7 @@ def test_prompt_refresh_passes_the_stored_window(client, monkeypatch):
     key_players = dash["components"][-1]
     seen = {}
 
-    def fake_answer(question, issue_title, since, today):
+    def fake_answer(question, issue_title, since, today, owner_hash=None):
         seen.update(question=question, issue_title=issue_title, since=since)
         return {"answer": "Nothing new in the documents for this window.", "passages": {}}
     monkeypatch.setattr(agent, "answer_component", fake_answer)

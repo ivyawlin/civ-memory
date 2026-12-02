@@ -202,23 +202,23 @@ def query_metrics(conn: psycopg.Connection, **args) -> dict:
 
 
 def search_documents(conn: psycopg.Connection, query: str, k: int = 6,
-                     since: Optional[date] = None) -> dict:
+                     since: Optional[date] = None, owner_hash: Optional[str] = None) -> dict:
     """Top-k passages by similarity. `since` keeps only documents dated on or after it: the
     published date, or the upload date when a document has none. The model never sets `since`;
     a dashboard's runner does (see civ/dashboards.py)."""
     vec = to_pgvector(embed_query(query))
-    where, params = "", [vec]
+    where, params = "WHERE (d.review_status IN ('legacy', 'approved') OR (d.review_status = 'pending' AND d.owner_hash = %s))", [vec, owner_hash]
     if since:
         # HNSW picks ~40 nearest candidates before applying WHERE, so a narrow date filter
         # would silently return fewer than k passages. Iterative scan keeps fetching until
         # k pass the filter. relaxed_order can return them slightly out of order, so the
         # outer query sorts again. Local to this transaction.
         conn.execute("SELECT set_config('hnsw.iterative_scan', 'relaxed_order', true)")
-        where = "WHERE COALESCE(d.published_date, d.ingested_at::date) >= %s"
+        where += " AND COALESCE(d.published_date, d.ingested_at::date) >= %s"
         params.append(since)
     rows = conn.execute(f"""
         WITH hits AS MATERIALIZED (
-            SELECT c.id, d.slug, d.kind, d.title, d.agency, d.doc_type, d.published_date, d.url,
+            SELECT c.id, d.slug, d.kind, d.title, d.agency, d.doc_type, d.published_date, d.url, d.review_status,
                    c.page_no, c.char_start, c.char_end, c.text,
                    c.embedding <=> %s::vector AS distance
             FROM chunks c JOIN documents d ON d.id = c.document_id
@@ -226,11 +226,11 @@ def search_documents(conn: psycopg.Connection, query: str, k: int = 6,
             ORDER BY distance
             LIMIT %s
         )
-        SELECT id, slug, kind, title, agency, doc_type, published_date, url,
+        SELECT id, slug, kind, title, agency, doc_type, published_date, url, review_status,
                page_no, char_start, char_end, text, 1 - distance AS score
         FROM hits ORDER BY distance
     """, (*params, min(int(k), 10))).fetchall()
-    cols = ["chunk_id", "slug", "kind", "title", "agency", "doc_type", "published_date", "url",
+    cols = ["chunk_id", "slug", "kind", "title", "agency", "doc_type", "published_date", "url", "review_status",
             "page_no", "char_start", "char_end", "text", "score"]
     passages = []
     for r in rows:
