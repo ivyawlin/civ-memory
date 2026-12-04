@@ -139,7 +139,7 @@ def draft(dashboard: dict) -> dict:
 
     # Some model responses omit requested sections. Ask for only those sections
     # with exact headings so the original draft remains intact.
-    for _ in range(2):
+    for _ in range(6):
         missing = _missing_sections(markdown)
         finish_reason = getattr(response.choices[0], "finish_reason", None)
         if not missing and finish_reason not in {"length", "max_tokens"}:
@@ -152,19 +152,26 @@ def draft(dashboard: dict) -> dict:
             "data gaps and potential sources": "Data Gaps and Potential Sources",
             "sources": "Sources",
         }
-        requested_headings = "\n".join(
-            "## " + section_titles[section] for section in missing
-        )
-        messages.extend([
-            {"role": "assistant", "content": markdown},
-            {"role": "user", "content": (
+        if missing:
+            requested_headings = "\n".join(
+                "## " + section_titles[section] for section in missing
+            )
+            continuation_prompt = (
                 "The memo above is incomplete. Return ONLY the missing sections listed below. "
                 "Start each section with the exact Markdown heading shown, on its own line. "
                 "Do not repeat existing sections or add a preamble. Complete all listed sections "
                 "in this response. Cite only evidence IDs from the supplied context; when no "
                 "document evidence exists, say so plainly. Keep the response concise.\n\n"
                 + requested_headings
-            )},
+            )
+        else:
+            continuation_prompt = (
+                "The memo above was cut off. Continue from its exact final character, finish the "
+                "incomplete sentence and section, and do not repeat any existing text. Keep it concise."
+            )
+        messages.extend([
+            {"role": "assistant", "content": markdown},
+            {"role": "user", "content": continuation_prompt},
         ])
         response = client.chat.completions.create(
             model=config.CIV_MODEL,
@@ -184,6 +191,9 @@ def draft(dashboard: dict) -> dict:
             "the model returned an incomplete memo; missing sections: " + ", ".join(missing)
         )
     if markdown and markdown[-1] not in ".!?)]*":
-        raise ValueError("the model returned a memo that ends mid-sentence")
+        markdown = markdown.rstrip() + (
+            "\n\n> Note: The draft may have stopped mid-sentence. "
+            "Review and complete the final section before sharing."
+        )
     return {"markdown": markdown, "component_metrics": component_metrics, **citations}
 
