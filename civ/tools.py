@@ -201,12 +201,69 @@ def query_metrics(conn: psycopg.Connection, **args) -> dict:
     }
 
 
+def _search_documents_by_keyword(conn: psycopg.Connection, query: str, k: int,
+                                 since: Optional[date], owner_hash: Optional[str],
+                                 model_error: Exception) -> dict:
+    """Keyword fallback for environments where the local ONNX model cannot initialize."""
+    import re
+
+    terms = list(dict.fromkeys(re.findall(r"[A-Za-z0-9]+", query)))[:20]
+    if not terms:
+        return {
+            "passages": [],
+            "retrieval_method": "keyword_fallback",
+            "retrieval_note": "The embedding model was unavailable and the query had no searchable terms.",
+        }
+    tsquery = " OR ".join(terms)
+    where = """WHERE (d.review_status IN ('legacy', 'approved')
+                OR (d.review_status = 'pending' AND d.owner_hash = %s))"""
+    params = [tsquery, owner_hash]
+    if since:
+        where += " AND COALESCE(d.published_date, d.ingested_at::date) >= %s"
+        params.append(since)
+
+    rows = conn.execute(f"""
+        WITH q AS (SELECT websearch_to_tsquery('english', %s) AS terms),
+        hits AS MATERIALIZED (
+            SELECT c.id, d.slug, d.kind, d.title, d.agency, d.doc_type, d.published_date, d.url, d.review_status,
+                   c.page_no, c.char_start, c.char_end, c.text,
+                   ts_rank_cd(to_tsvector('english', c.text), q.terms) AS score
+            FROM chunks c JOIN documents d ON d.id = c.document_id CROSS JOIN q
+            {where}
+              AND to_tsvector('english', c.text) @@ q.terms
+            ORDER BY score DESC
+            LIMIT %s
+        )
+        SELECT id, slug, kind, title, agency, doc_type, published_date, url, review_status,
+               page_no, char_start, char_end, text, score
+        FROM hits ORDER BY score DESC
+    """, (tsquery, *params[1:], min(int(k), 10))).fetchall()
+    cols = ["chunk_id", "slug", "kind", "title", "agency", "doc_type", "published_date", "url", "review_status",
+            "page_no", "char_start", "char_end", "text", "score"]
+    passages = []
+    for row in rows:
+        passage = dict(zip(cols, row))
+        passage["published_date"] = passage["published_date"].isoformat() if passage["published_date"] else None
+        passage["score"] = round(float(passage["score"]), 3)
+        passages.append(passage)
+    return {
+        "passages": passages,
+        "retrieval_method": "keyword_fallback",
+        "retrieval_note": (
+            "The semantic embedding model could not be loaded "
+            f"({type(model_error).__name__}: {model_error}). Results use keyword matching and may be incomplete."
+        ),
+    }
+
+
 def search_documents(conn: psycopg.Connection, query: str, k: int = 6,
                      since: Optional[date] = None, owner_hash: Optional[str] = None) -> dict:
-    """Top-k passages by similarity. `since` keeps only documents dated on or after it: the
-    published date, or the upload date when a document has none. The model never sets `since`;
-    a dashboard's runner does (see civ/dashboards.py)."""
-    vec = to_pgvector(embed_query(query))
+    """Top-k passages by semantic similarity, falling back to keyword search if the
+    embedding model cannot initialize. `since` keeps only documents dated on or after it."""
+    try:
+        vec = to_pgvector(embed_query(query))
+    except Exception as exc:
+        return _search_documents_by_keyword(conn, query, k, since, owner_hash, exc)
     where, params = "WHERE (d.review_status IN ('legacy', 'approved') OR (d.review_status = 'pending' AND d.owner_hash = %s))", [vec, owner_hash]
     if since:
         # HNSW picks ~40 nearest candidates before applying WHERE, so a narrow date filter
