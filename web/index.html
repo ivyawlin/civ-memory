@@ -141,7 +141,25 @@
   .dash-head h1 { font-size: 22px; margin: 0 0 2px; }
   .ghost { padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); font-size: 13.5px; }
   .ghost:hover { background: var(--hover); }
-  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 14px; }
+  /* flex, not grid, so a card the user resized keeps its width and the rest wrap around it */
+  .cards { display: flex; flex-wrap: wrap; gap: 14px; align-items: flex-start; }
+  .cards > .card { flex: 1 1 330px; max-width: 100%; position: relative; }
+  .cards > .card.prompt { flex-basis: 100%; }
+  .cards > .card.sized { overflow: hidden; }        /* inline flex-basis/height set by the grip */
+  .card-body { display: flex; flex-direction: column; min-height: 0; }
+  .card.sized .card-body { flex: 1 1 0; overflow: auto; }
+  .metric-body { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+  .grip { position: absolute; right: 2px; bottom: 2px; width: 16px; height: 16px; cursor: nwse-resize;
+          touch-action: none; border-radius: 3px; opacity: .5; color: var(--muted); }
+  .grip::before { content: ""; position: absolute; right: 3px; bottom: 3px; width: 8px; height: 8px;
+                  border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; }
+  .card:hover .grip, .grip:focus-visible, .grip.dragging { opacity: 1; }
+  .grip:focus-visible { outline: 2px solid var(--accent); }
+  body.resizing { cursor: nwse-resize; user-select: none; }
+  /* charts redraw at the box's real pixel size (ResizeObserver), so text stays 11px at any size */
+  .viz-box { position: relative; min-height: 60px; }
+  .viz-box > .viz { position: absolute; left: 0; top: 0; }
+  .card.sized .viz-box { flex: 1 1 0; min-height: 80px; overflow: auto; }
   .answer-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; margin: 12px 0; }
   .answer-chart { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); padding: 12px 14px; min-width: 0; }
   .answer-chart h3 { font-size: 14px; margin: 0 0 8px; }
@@ -158,7 +176,6 @@
   .memo-error { color: var(--error); font-size: 13px; }
   .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px;
           display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-  .card.prompt { grid-column: 1 / -1; }
   .card-head { display: flex; align-items: flex-start; gap: 8px; }
   .card-head h3 { flex: 1; font-size: 15px; margin: 0; }
   .card .fresh { margin-top: auto; padding-top: 4px; }
@@ -173,8 +190,21 @@
   .viz .bar { fill: var(--series-1); }
   .viz .hit { fill: transparent; }
   .viz .dot { fill: var(--series-1); stroke: var(--panel); stroke-width: 2; opacity: 0; }
-  .viz .pt:hover .dot, .viz .pt:focus .dot { opacity: 1; }
-  .viz .pt:hover .bar { opacity: .8; }
+  .viz .guide { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 3; opacity: 0; }
+  .viz .pt { outline: none; }
+  .viz .pt:hover .dot, .viz .pt:focus .dot, .viz .pt:hover .guide, .viz .pt:focus .guide { opacity: 1; }
+  .viz .pt:hover .bar, .viz .pt:focus .bar { opacity: .8; }
+  .viz .pt:focus-visible .hit { fill: var(--accent-soft); }
+
+  /* ---- chart tooltip (one shared element, follows the pointer or the focused point) ---- */
+  .tip { position: fixed; z-index: 50; pointer-events: none; max-width: 260px; padding: 7px 10px;
+         background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 8px;
+         box-shadow: 0 4px 14px rgba(0,0,0,.14); font-size: 12.5px; line-height: 1.45; display: none; }
+  .tip.show { display: block; }
+  .tip .t-head { font-weight: 600; margin-bottom: 2px; overflow-wrap: anywhere; }
+  .tip .t-row { display: flex; justify-content: space-between; gap: 14px; }
+  .tip .t-row b { font-weight: 600; font-variant-numeric: tabular-nums; }
+  .tip .t-note { color: var(--muted); }
 
   /* ---- source drawer (opens when a citation is clicked) ---- */
   #detail { width: 0; overflow: hidden; border-left: 1px solid var(--line); background: var(--panel); }
@@ -242,7 +272,7 @@
     <div class="composer-wrap"><div class="col">
       <form class="composer" id="composer">
         <textarea id="q" rows="1" placeholder="Ask a question that crosses agencies..." aria-label="Message"></textarea>
-        <button class="send" id="send" type="submit" title="Send" aria-label="Send">Send</button>
+        <button class="send" id="send" type="submit" title="Send" aria-label="Send"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13.5V2.5M3 7.5 8 2.5l5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
       </form>
       <div class="hint">Enter to send | Shift+Enter for a new line | every number and claim links to its source</div>
     </div></div>
@@ -688,7 +718,66 @@ function card(c) {
     asOf ? `data as of ${when(asOf)}` : null, busy && snap ? "refreshing…" : null].filter(Boolean).join(" · "));
   const warn = failed ? el("div", { class: "warn" }, `Last refresh failed (${when(c.latest.refreshed_at)}): ${c.latest.error}.`,
     snap ? " Showing the last good result." : "", busy ? null : el("button", { onclick: () => refreshComponent(c.id) }, "Retry")) : null;
-  return el("section", { class: `card ${c.kind}` }, el("div", { class: "card-head" }, el("h3", {}, c.title), refresh), warn, body, fresh);
+  const section = el("section", { class: `card ${c.kind}` }, el("div", { class: "card-head" }, el("h3", {}, c.title), refresh),
+    warn, el("div", { class: "card-body" }, body), fresh);
+  applyCardSize(section, loadCardSize(c.id));
+  section.append(resizeGrip(section, c));
+  return section;
+}
+
+// ---------------------------------------------------------------- resizable cards
+// Each card has a corner grip: drag (or focus it and use arrow keys) to set its width and
+// height; double-click or Delete resets it. Sizes are saved per dashboard in this browser.
+const sizeKey = (id) => `civ.cardSize.${state.dash?.id}.${id}`;
+function loadCardSize(id) {
+  try { return JSON.parse(localStorage.getItem(sizeKey(id))); } catch { return null; }
+}
+function saveCardSize(id, size) {
+  try { size ? localStorage.setItem(sizeKey(id), JSON.stringify(size)) : localStorage.removeItem(sizeKey(id)); } catch {}
+}
+function applyCardSize(card, size) {
+  card.classList.toggle("sized", !!size);
+  card.style.flex = size ? `0 0 ${size.w}px` : "";
+  card.style.height = size ? `${size.h}px` : "";
+}
+const MIN_W = 260, MIN_H = 150;
+function clampSize(card, w, h) {
+  const maxW = card.parentElement?.clientWidth || w;
+  return { w: Math.round(Math.max(MIN_W, Math.min(w, maxW))), h: Math.round(Math.max(MIN_H, h)) };
+}
+function resizeGrip(card, c) {
+  const grip = el("div", { class: "grip", tabindex: 0, role: "separator", "aria-label": `Resize ${c.title}`,
+    title: "Drag to resize · double-click to reset" });
+  let start = null;
+  grip.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const r = card.getBoundingClientRect();
+    start = { x: e.clientX, y: e.clientY, w: r.width, h: r.height };
+    grip.setPointerCapture(e.pointerId); grip.classList.add("dragging"); document.body.classList.add("resizing");
+  });
+  grip.addEventListener("pointermove", (e) => {
+    if (!start) return;
+    applyCardSize(card, clampSize(card, start.w + e.clientX - start.x, start.h + e.clientY - start.y));
+  });
+  const end = () => {
+    if (!start) return;
+    start = null; grip.classList.remove("dragging"); document.body.classList.remove("resizing");
+    const r = card.getBoundingClientRect();
+    saveCardSize(c.id, clampSize(card, r.width, r.height));
+  };
+  grip.addEventListener("pointerup", end);
+  grip.addEventListener("pointercancel", end);
+  grip.addEventListener("dblclick", () => { applyCardSize(card, null); saveCardSize(c.id, null); });
+  grip.addEventListener("keydown", (e) => {
+    const step = e.shiftKey ? 60 : 20, d = { ArrowRight: [step, 0], ArrowLeft: [-step, 0], ArrowDown: [0, step], ArrowUp: [0, -step] }[e.key];
+    if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); applyCardSize(card, null); saveCardSize(c.id, null); return; }
+    if (!d) return;
+    e.preventDefault();
+    const r = card.getBoundingClientRect(), size = clampSize(card, r.width + d[0], r.height + d[1]);
+    applyCardSize(card, size); saveCardSize(c.id, size);
+  });
+  return grip;
 }
 
 function promptBody(c, result) {
@@ -737,11 +826,11 @@ function metricBody(c, r, citationId = "M1") {
   let viz;
   if (!rows.length) viz = el("p", { class: "meta" }, "No rows for this window.");
   else if (chart === "number" && one && rows.length === 1 && !dims.length) viz = bigNumber(c, rows[0][m], m);
-  else if (chart === "line" && one && td?.granularity && !dims.length) viz = lineChart(rows, `${td.dimension}.${td.granularity}`, m);
+  else if (chart === "line" && one && td?.granularity && !dims.length) viz = lineChart(rows, `${td.dimension}.${td.granularity}`, m, td.granularity);
   else if (chart === "bar" && one && dims.length === 1 && !td?.granularity) viz = barChart(rows, dims[0], m);
   else viz = rowsTable(rows);   // anything else, including several measures: never a dual-axis chart
   const range = td?.dateRange ? ` · ${[].concat(td.dateRange).join(" to ")}` : "";
-  return el("div", {}, viz, el("div", { class: "meta" }, measures.map(label).join(", "), range, " ", cite,
+  return el("div", { class: "metric-body" }, viz, el("div", { class: "meta" }, measures.map(label).join(", "), range, " ", cite,
     r.truncated ? " · truncated at 200 rows" : ""));
 }
 
@@ -769,48 +858,148 @@ function niceMax(v) {
   return [1, 2, 2.5, 5, 10].map(f => f * p).find(n => n >= v);
 }
 
-function lineChart(rows, xKey, yKey) {
-  const pts = rows.map(r => ({ x: new Date(r[xKey]), y: Number(r[yKey]), raw: r[xKey] }))
+// ---- chart tooltip: one shared element; a point shows it on hover, tap or keyboard focus
+const tip = el("div", { class: "tip", role: "tooltip", id: "chart-tip" });
+document.body.append(tip);
+function tipContent(info) {
+  tip.replaceChildren(el("div", { class: "t-head" }, info.title),
+    ...info.rows.map(([k, v]) => el("div", { class: "t-row" }, el("span", {}, k), el("b", {}, v))),
+    ...(info.notes || []).map(n => el("div", { class: "t-note" }, n)));
+}
+function placeTip(x, y) {
+  const pad = 12, r = tip.getBoundingClientRect();
+  let left = x + pad, top = y + pad;
+  if (left + r.width > innerWidth - 8) left = x - pad - r.width;
+  if (top + r.height > innerHeight - 8) top = y - pad - r.height;
+  tip.style.left = `${Math.max(8, left)}px`; tip.style.top = `${Math.max(8, top)}px`;
+}
+function hideTip() { tip.classList.remove("show"); }
+function withTip(pt, info, anchor) {   // anchor: the mark to place the tip next to on focus
+  pt.setAttribute("aria-label", [info.title, ...info.rows.map(([k, v]) => `${k}: ${v}`), ...(info.notes || [])].join(". "));
+  pt.setAttribute("aria-describedby", "chart-tip");
+  pt.addEventListener("pointerenter", (e) => { tipContent(info); tip.classList.add("show"); placeTip(e.clientX, e.clientY); });
+  pt.addEventListener("pointermove", (e) => placeTip(e.clientX, e.clientY));
+  pt.addEventListener("pointerleave", hideTip);
+  pt.addEventListener("focus", () => {
+    tipContent(info); tip.classList.add("show");
+    const r = (anchor || pt).getBoundingClientRect(); placeTip(r.right, r.top);
+  });
+  pt.addEventListener("blur", hideTip);
+  return pt;
+}
+document.addEventListener("scroll", hideTip, true);
+
+// ---- responsive charts: draw(width, height|null) returns an <svg>. It is redrawn at the box's
+// real size whenever that changes, so text stays 11px. In a resized dashboard card the chart
+// fills the card's height; elsewhere the chart picks its own height from its width.
+function responsive(draw) {
+  const box = el("div", { class: "viz-box" });
+  let lastW = 0, lastH = null;
+  const ro = new ResizeObserver(() => {
+    if (!box.isConnected) { ro.disconnect(); return; }
+    const w = box.clientWidth; if (!w) return;
+    const fill = !!box.closest(".card.sized"), h = fill ? box.clientHeight : null;
+    if (w === lastW && h === lastH) return;
+    lastW = w; lastH = h;
+    hideTip();
+    const g = draw(w, h);
+    box.replaceChildren(g);
+    box.style.height = fill ? "" : `${g.getAttribute("height")}px`;
+  });
+  ro.observe(box);
+  return box;
+}
+
+const fmtPeriod = (gran) => (d) => {
+  const o = { timeZone: "UTC" };
+  if (gran === "year") return d.toLocaleDateString([], { ...o, year: "numeric" });
+  if (gran === "quarter") return `Q${Math.floor(d.getUTCMonth() / 3) + 1} ${d.getUTCFullYear()}`;
+  if (gran === "month") return d.toLocaleDateString([], { ...o, month: "short", year: "numeric" });
+  const day = d.toLocaleDateString([], { ...o, month: "short", day: "numeric", year: "numeric" });
+  return gran === "week" ? `Week of ${day}` : day;
+};
+const signed = (v) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${fmtNum(Math.abs(v))}`;
+
+function lineChart(rows, xKey, yKey, gran = "month") {
+  const pts = rows.map(r => ({ x: new Date(r[xKey]), y: Number(r[yKey]) }))
                   .filter(p => !isNaN(p.x) && !isNaN(p.y)).sort((a, b) => a.x - b.x);
   if (pts.length < 2) return rowsTable(rows);
-  const W = 300, H = 170, L = 40, R = 8, T = 8, B = 22;  // drawn at card width so 11px text stays 11px
-  const x0 = +pts[0].x, x1 = +pts.at(-1).x, yMax = niceMax(Math.max(...pts.map(p => p.y)));
-  const sx = (t) => L + (t - x0) / (x1 - x0) * (W - L - R), sy = (v) => H - B - v / yMax * (H - T - B);
-  const mon = (d) => d.toLocaleDateString([], { month: "short", year: "numeric", timeZone: "UTC" });
-  const g = svg("svg", { class: "viz", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `${label(yKey)} over time` });
-  for (const v of [0, yMax / 2, yMax]) g.append(svg("line", { class: "grid", x1: L, x2: W - R, y1: sy(v), y2: sy(v) }),
-    svg("text", { x: L - 6, y: sy(v) + 4, "text-anchor": "end" }, fmtNum(v)));
-  g.append(svg("text", { x: L, y: H - 6 }, mon(pts[0].x)), svg("text", { x: W - R, y: H - 6, "text-anchor": "end" }, mon(pts.at(-1).x)));
-  g.append(svg("path", { class: "series", d: pts.map((p, i) => `${i ? "L" : "M"}${sx(+p.x)},${sy(p.y)}`).join("") }));
-  const band = (W - L - R) / (pts.length - 1);
-  for (const p of pts) g.append(svg("g", { class: "pt", tabindex: 0 },   // hover/focus target wider than the line
-    svg("rect", { class: "hit", x: sx(+p.x) - band / 2, y: T, width: band, height: H - T - B }),
-    svg("circle", { class: "dot", cx: sx(+p.x), cy: sy(p.y), r: 4 }),
-    svg("title", {}, `${mon(p.x)}: ${fmtNum(p.y)}`)));
-  return g;
+  const period = fmtPeriod(gran), axis = gran === "day" || gran === "week" ? fmtPeriod("month") : period;
+  const yMax = niceMax(Math.max(...pts.map(p => p.y))), x0 = +pts[0].x, x1 = +pts.at(-1).x;
+  const avg = pts.reduce((s, p) => s + p.y, 0) / pts.length;
+  const peak = pts.reduce((a, b) => (b.y > a.y ? b : a));
+  return responsive((W, fillH) => {
+    const H = fillH || Math.round(Math.min(260, Math.max(150, W * 0.5)));
+    const L = 44, R = 10, T = 8, B = 22;
+    const sx = (t) => L + (t - x0) / (x1 - x0) * (W - L - R), sy = (v) => H - B - v / yMax * (H - T - B);
+    const g = svg("svg", { class: "viz", width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: "group", "aria-label": `${label(yKey)} over time` });
+    const steps = H - T - B >= 200 ? 4 : 2;
+    for (let i = 0; i <= steps; i++) {
+      const v = yMax * i / steps;
+      g.append(svg("line", { class: "grid", x1: L, x2: W - R, y1: sy(v), y2: sy(v) }),
+               svg("text", { x: L - 6, y: sy(v) + 4, "text-anchor": "end" }, fmtNum(v)));
+    }
+    const ticks = Math.max(2, Math.min(pts.length, Math.floor((W - L - R) / 90)));
+    const seen = new Set();
+    for (let i = 0; i < ticks; i++) {
+      const p = pts[Math.round(i * (pts.length - 1) / (ticks - 1))], text = axis(p.x);
+      if (seen.has(text)) continue; seen.add(text);
+      const anchor = i === 0 ? "start" : i === ticks - 1 ? "end" : "middle";
+      g.append(svg("text", { x: i === 0 ? L : i === ticks - 1 ? W - R : sx(+p.x), y: H - 6, "text-anchor": anchor }, text));
+    }
+    g.append(svg("path", { class: "series", d: pts.map((p, i) => `${i ? "L" : "M"}${sx(+p.x)},${sy(p.y)}`).join("") }));
+    const band = (W - L - R) / (pts.length - 1);
+    pts.forEach((p, i) => {
+      const prev = pts[i - 1], notes = [];
+      const rowsInfo = [[label(yKey), fmtNum(p.y)]];
+      if (prev) {
+        const diff = p.y - prev.y;
+        rowsInfo.push([`vs ${period(prev.x)}`, prev.y ? `${signed(diff)} (${signed(diff / prev.y * 100)}%)` : signed(diff)]);
+      }
+      rowsInfo.push(["Average over chart", fmtNum(avg)]);
+      if (p === peak) notes.push("Highest point in this chart");
+      const dot = svg("circle", { class: "dot", cx: sx(+p.x), cy: sy(p.y), r: 4 });
+      g.append(withTip(svg("g", { class: "pt", tabindex: 0 },   // hover/focus target wider than the line
+        svg("rect", { class: "hit", x: sx(+p.x) - band / 2, y: T, width: band, height: H - T - B }),
+        svg("line", { class: "guide", x1: sx(+p.x), x2: sx(+p.x), y1: T, y2: H - B }),
+        dot), { title: period(p.x), rows: rowsInfo, notes }, dot));
+    });
+    return g;
+  });
 }
 
 function barChart(rows, dimKey, yKey) {
-  const items = rows.map(r => ({ name: displayValue(r[dimKey]) === "—" ? "Unknown district" : displayValue(r[dimKey]), y: Number(r[yKey]) })).filter(i => !isNaN(i.y))
-                    .sort((a, b) => b.y - a.y).slice(0, 15);
+  const all = rows.map(r => ({ name: displayValue(r[dimKey]) === "—" ? "Unknown district" : displayValue(r[dimKey]), y: Number(r[yKey]) }))
+                  .filter(i => !isNaN(i.y)).sort((a, b) => b.y - a.y);
+  const items = all.slice(0, 15);
   if (!items.length) return rowsTable(rows);
-  const W = 300, LBL = 104, VAL = 40, ROW = 24, BAR = 16, T = 4;
-  const H = T + items.length * ROW, yMax = Math.max(...items.map(i => i.y)) || 1;
-  const sx = (v) => v / yMax * (W - LBL - VAL);
-  const g = svg("svg", { class: "viz", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `${label(yKey)} by ${label(dimKey)}` });
-  items.forEach((it, i) => {
-    const y = T + i * ROW, w = sx(it.y), r = Math.min(4, w), x0 = LBL;
-    // square at the baseline, 4px rounded data end
-    const d = w <= 0 ? "" : `M${x0},${y}H${x0 + w - r}Q${x0 + w},${y} ${x0 + w},${y + r}V${y + BAR - r}Q${x0 + w},${y + BAR} ${x0 + w - r},${y + BAR}H${x0}Z`;
-    const name = String(it.name).length > 16 ? String(it.name).slice(0, 15) + "…" : String(it.name);
-    g.append(svg("g", { class: "pt", tabindex: 0 },
-      svg("rect", { class: "hit", x: 0, y: y - 2, width: W, height: ROW }),
-      svg("text", { x: LBL - 8, y: y + 12, "text-anchor": "end" }, name),
-      d ? svg("path", { class: "bar", d }) : null,
-      svg("text", { class: "value", x: x0 + w + 6, y: y + 12 }, fmtNum(it.y)),
-      svg("title", {}, `${it.name}: ${fmtNum(it.y)}`)));
+  const yMax = Math.max(...items.map(i => i.y)) || 1;
+  const sorted = all.map(i => i.y).sort((a, b) => a - b), mid = sorted.length >> 1;
+  const median = sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  return responsive((W, fillH) => {
+    const T = 4, ROW = fillH ? Math.max(20, Math.min(44, Math.floor((fillH - T) / items.length))) : 24;
+    const BAR = Math.round(ROW * 2 / 3), H = T + items.length * ROW;
+    const LBL = Math.round(Math.max(90, Math.min(200, W * 0.32))), VAL = 48;
+    const maxChars = Math.floor((LBL - 10) / 6.3);
+    const sx = (v) => Math.max(0, v / yMax * (W - LBL - VAL));
+    const g = svg("svg", { class: "viz", width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: "group", "aria-label": `${label(yKey)} by ${label(dimKey)}` });
+    items.forEach((it, i) => {
+      const y = T + i * ROW + (ROW - BAR) / 2 - 2, w = sx(it.y), r = Math.min(4, w), x0 = LBL, ty = y + BAR / 2 + 4;
+      // square at the baseline, 4px rounded data end
+      const d = w <= 0 ? "" : `M${x0},${y}H${x0 + w - r}Q${x0 + w},${y} ${x0 + w},${y + r}V${y + BAR - r}Q${x0 + w},${y + BAR} ${x0 + w - r},${y + BAR}H${x0}Z`;
+      const full = String(it.name), name = full.length > maxChars ? full.slice(0, maxChars - 1) + "…" : full;
+      const bar = d ? svg("path", { class: "bar", d }) : null;
+      const notes = all.length > items.length ? [`Chart shows the top ${items.length} of ${all.length}`] : [];
+      g.append(withTip(svg("g", { class: "pt", tabindex: 0 },
+        svg("rect", { class: "hit", x: 0, y: T + i * ROW - 2, width: W, height: ROW }),
+        svg("text", { x: LBL - 8, y: ty, "text-anchor": "end" }, name),
+        bar,
+        svg("text", { class: "value", x: x0 + w + 6, y: ty }, fmtNum(it.y))),
+        { title: full, rows: [[label(yKey), fmtNum(it.y)], ["Rank", `${i + 1} of ${all.length}`],
+                              ["vs median", `${signed(it.y - median)}`]], notes }, bar));
+    });
+    return g;
   });
-  return g;
 }
 
 // ---------------------------------------------------------------- wiring
