@@ -399,7 +399,7 @@ function show(result, kind, id, chip) {
                m.truncated ? el("p", { class: "meta" }, "Truncated at 200 rows.") : null);
   } else {
     const p = result.passages[id];
-    const links = el("div", { class: "links" }, el("a", { href: `/pdf/${encodeURIComponent(p.slug)}#page=${p.page_no}`, target: "_blank" }, `Open PDF at page ${p.page_no}`));
+    const links = el("div", { class: "links" }, el("a", { href: `/pdf/${encodeURIComponent(p.slug)}?page=${encodeURIComponent(p.page_no)}#page=${p.page_no}`, target: "_blank" }, `Open PDF at page ${p.page_no}`));
     if (p.url) links.append(el("a", { href: p.url, target: "_blank", rel: "noopener noreferrer" }, "Original source"));
     const page = el("div", { class: "page" }, "Loading page…");
     openDetail(el("h2", {}, p.title),
