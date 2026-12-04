@@ -191,6 +191,9 @@ def draft(dashboard: dict) -> dict:
             "the model returned an incomplete memo; missing sections: " + ", ".join(missing)
         )
     if markdown and markdown[-1] not in ".!?)]*":
-        raise ValueError("the model returned a memo that ends mid-sentence")
+        markdown = markdown.rstrip() + (
+            "\\n\\n> Note: The draft may have stopped mid-sentence. "
+            "Review and complete the final section before sharing."
+        )
     return {"markdown": markdown, "component_metrics": component_metrics, **citations}
 
