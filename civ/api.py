@@ -3,11 +3,11 @@
     uv run uvicorn civ.api:app --reload --port 8000   # then open http://localhost:8000
 """
 from typing import Optional
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 import psycopg
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -336,9 +336,9 @@ def chunk(chunk_id: int, request: Request):
 
 
 @app.get("/pdf/{slug}")
-def pdf(slug: str, request: Request):
+def pdf(slug: str, request: Request, page: int = 1):
     with _connect() as conn:
-        row = conn.execute("""SELECT pdf_path FROM documents WHERE slug = %s
+        row = conn.execute("""SELECT pdf_path, url FROM documents WHERE slug = %s
             AND (review_status IN ('legacy', 'approved') OR
                  (review_status = 'pending' AND (owner_hash = %s OR %s)))""",
             (slug, browser_identity.existing(request), _reviewer_access(request))).fetchone()
@@ -352,5 +352,11 @@ def pdf(slug: str, request: Request):
     if config.PDF_DIR.resolve() not in path.parents:
         raise HTTPException(403, "outside document store")
     if not path.is_file():  # PDFs aren't in git, so deployments (e.g. Vercel) don't have them (issue #2)
-        raise HTTPException(404, "PDF not available on this server; the cited text is still shown in the app")
+        source = urlsplit(row[1] or "")
+        if source.scheme in {"http", "https"} and source.netloc and not source.username and not source.password:
+            # The source URL is already exposed as the document's "Original source" link.
+            # Redirect here as a fallback, preserving the requested PDF page.
+            target = urlunsplit((source.scheme, source.netloc, source.path, source.query, f"page={max(1, page)}"))
+            return RedirectResponse(target, status_code=302)
+        raise HTTPException(404, "PDF not available on this server and no original source URL is available")
     return FileResponse(path, media_type="application/pdf")
